@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class AuthService {
   final FirebaseAuth _firebaseAuth = FirebaseAuth.instance;
@@ -35,6 +36,10 @@ class AuthService {
           'createdAt': FieldValue.serverTimestamp(),
         });
         debugPrint('User data saved to Firestore');
+
+        // Cache role locally
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('user_role', role);
       }
 
       return user;
@@ -65,6 +70,15 @@ class AuthService {
       );
 
       debugPrint('User signed in: ${userCredential.user?.uid}');
+
+      if (userCredential.user != null) {
+        // Fetch and cache role
+        final role = await getUserRole(userCredential.user!.uid);
+        if (role != null) {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString('user_role', role);
+        }
+      }
       return userCredential.user;
     } on FirebaseAuthException catch (e) {
       debugPrint('Firebase Auth Error: ${e.code} - ${e.message}');
@@ -87,6 +101,10 @@ class AuthService {
       );
       await _firebaseAuth.signOut();
       debugPrint('User signed out successfully');
+
+      // Clear cached role
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('user_role');
     } on FirebaseAuthException catch (e) {
       debugPrint('Firebase Auth sign out error: ${e.code} - ${e.message}');
       throw e.message ?? 'Failed to sign out. Please try again.';

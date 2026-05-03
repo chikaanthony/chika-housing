@@ -198,65 +198,70 @@ class _LandlordInboxPageState extends State<LandlordInboxPage> {
              );
            }
 
-          return ListView.separated(
-            padding: const EdgeInsets.all(20),
-            itemCount: chats.length,
-            separatorBuilder: (context, index) => const SizedBox(height: 14),
-            itemBuilder: (context, index) {
-              final chatDoc = chats[index];
-              final chatData = chatDoc.data();
+          return Center(
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 800),
+              child: ListView.separated(
+                padding: const EdgeInsets.all(20),
+                itemCount: chats.length,
+                separatorBuilder: (context, index) => const SizedBox(height: 14),
+                itemBuilder: (context, index) {
+                  final chatDoc = chats[index];
+                  final chatData = chatDoc.data();
 
-              final participants = List<String>.from(chatData['participants'] ?? []);
-              final otherUserId = participants.firstWhere(
-                (uid) => uid != currentUser.uid,
-                orElse: () => '',
-              );
+                  final participants = List<String>.from(chatData['participants'] ?? []);
+                  final otherUserId = participants.firstWhere(
+                    (uid) => uid != currentUser.uid,
+                    orElse: () => '',
+                  );
 
-              if (otherUserId.isEmpty) {
-                return const SizedBox.shrink();
-              }
+                  if (otherUserId.isEmpty) {
+                    return const SizedBox.shrink();
+                  }
 
-               final lastMessage = chatData['lastMessage'] as String? ?? 'No messages yet';
-               final lastMessageTime = chatData['lastMessageTime'] as Timestamp?;
+                  final lastMessage = chatData['lastMessage'] as String? ?? 'No messages yet';
+                  final lastMessageTime = chatData['lastMessageTime'] as Timestamp?;
 
-               return FutureBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-                 future: _firestore.collection('users').doc(otherUserId).get(),
-                 builder: (context, userSnapshot) {
-                   if (userSnapshot.connectionState == ConnectionState.waiting) {
-                     return const SizedBox(
-                       height: 80,
-                       child: Center(child: CircularProgressIndicator()),
-                     );
-                   }
+                  return FutureBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+                    future: _firestore.collection('users').doc(otherUserId).get(),
+                    builder: (context, userSnapshot) {
+                      if (userSnapshot.connectionState == ConnectionState.waiting) {
+                        return const SizedBox(
+                          height: 80,
+                          child: Center(child: CircularProgressIndicator()),
+                        );
+                      }
 
-                   if (userSnapshot.hasError) {
-                     return const SizedBox.shrink();
-                   }
+                      if (userSnapshot.hasError) {
+                        return const SizedBox.shrink();
+                      }
 
-                   if (!userSnapshot.hasData || !userSnapshot.data!.exists) {
-                     return const SizedBox.shrink();
-                   }
+                      if (!userSnapshot.hasData || !userSnapshot.data!.exists) {
+                        return const SizedBox.shrink();
+                      }
 
-                   final userData = userSnapshot.data!.data() ?? <String, dynamic>{};
-                   String otherUserName = userData['name'] ?? 'Unknown User';
-                   String otherUserPhoto = userData['photoUrl'] ?? '';
+                      final userData = userSnapshot.data!.data() ?? <String, dynamic>{};
+                      String otherUserName = userData['name'] ?? 'Unknown User';
+                      String otherUserPhoto = userData['photoUrl'] ?? '';
 
-                   final time = lastMessageTime != null
-                       ? _formatTime(lastMessageTime.toDate())
-                       : '';
+                      final time = lastMessageTime != null
+                          ? _formatTime(lastMessageTime.toDate())
+                          : '';
 
-                  return _buildChatListItem(
-                    context,
-                    name: otherUserName,
-                    lastMessage: lastMessage,
-                    time: time,
-                    photoUrl: otherUserPhoto,
-                    chatId: chatDoc.id,
-                    otherUserId: otherUserId,
+                      return _buildChatListItem(
+                        context,
+                        name: otherUserName,
+                        lastMessage: lastMessage,
+                        time: time,
+                        photoUrl: otherUserPhoto,
+                        chatId: chatDoc.id,
+                        otherUserId: otherUserId,
+                      );
+                    },
                   );
                 },
-              );
-            },
+              ),
+            ),
           );
         },
       ),

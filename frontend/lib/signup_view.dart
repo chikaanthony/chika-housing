@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'services/auth_service.dart';
 import 'tenant_dashboard.dart';
 import 'landlord_dashboard.dart';
+import 'widgets/chika_loading.dart';
 
 class SignUpView extends StatefulWidget {
   const SignUpView({super.key});
@@ -43,6 +44,7 @@ class _SignUpViewState extends State<SignUpView> {
       _errorMessage = null;
       _isLoading = true;
     });
+    ChikaLoadingOverlay.show(context, message: 'Creating your CHIKA account...');
 
     final name = _nameController.text;
     final email = _emailController.text;
@@ -120,8 +122,10 @@ class _SignUpViewState extends State<SignUpView> {
           ),
         );
       }
+      if (mounted) ChikaLoadingOverlay.hide(context);
     } catch (e) {
       if (mounted) {
+        ChikaLoadingOverlay.hide(context);
         setState(() {
           _errorMessage = e.toString();
           _isLoading = false;
@@ -161,7 +165,7 @@ class _SignUpViewState extends State<SignUpView> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'Join Celebrity Housing to manage listings, payments, and bookings securely.',
+                  'Join CHIKA to manage listings, payments, and bookings securely.',
                   style: TextStyle(color: Colors.grey[600]),
                   textAlign: TextAlign.center,
                 ),

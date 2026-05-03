@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -10,6 +11,10 @@ import 'services/auth_service.dart';
 import 'landlord_activity_page.dart';
 import 'landlord_inbox_page.dart';
 import 'landlord_profile_editor.dart';
+import 'services/offline_service.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'widgets/connectivity_banner.dart';
 
 class LandlordHomeScreen extends StatefulWidget {
   const LandlordHomeScreen({super.key});
@@ -26,6 +31,8 @@ class _LandlordHomeScreenState extends State<LandlordHomeScreen> {
   late final Stream<DocumentSnapshot<Map<String, dynamic>>> _userStream;
   late final Stream<QuerySnapshot<Map<String, dynamic>>> _propertiesStream;
   late Future<List<Map<String, dynamic>>> _statsFuture;
+  bool _isOffline = false;
+  StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
 
   @override
   void initState() {
@@ -38,11 +45,46 @@ class _LandlordHomeScreenState extends State<LandlordHomeScreen> {
           .where('ownerUid', isEqualTo: currentUser.uid)
           .snapshots();
       _statsFuture = _getAllStats(currentUser.uid);
+      _initConnectivity();
     } else {
       _userStream = const Stream.empty();
       _propertiesStream = const Stream.empty();
       _statsFuture = Future.value([]);
     }
+  }
+
+  Future<void> _initConnectivity() async {
+    final connectivity = Connectivity();
+    final result = await connectivity.checkConnectivity();
+    _updateConnectionStatus(result);
+    _connectivitySubscription = connectivity.onConnectivityChanged.listen(_updateConnectionStatus);
+  }
+
+  void _updateConnectionStatus(List<ConnectivityResult> results) {
+    setState(() {
+      _isOffline = results.contains(ConnectivityResult.none);
+    });
+  }
+
+  Future<void> _handleRefresh() async {
+    final currentUser = _auth.currentUser;
+    if (currentUser != null) {
+      setState(() {
+        _statsFuture = _getAllStats(currentUser.uid);
+      });
+    }
+    
+    final connectivity = Connectivity();
+    final result = await connectivity.checkConnectivity();
+    _updateConnectionStatus(result);
+
+    await Future.delayed(const Duration(milliseconds: 800));
+  }
+
+  @override
+  void dispose() {
+    _connectivitySubscription?.cancel();
+    super.dispose();
   }
 
   void _handlePropertySelect(String propertyId) {
@@ -202,25 +244,7 @@ class _LandlordHomeScreenState extends State<LandlordHomeScreen> {
     }
   }
 
-  Future<int> _getPendingRequests(String? propertyId) async {
-    try {
-      final user = FirebaseAuth.instance.currentUser;
-      if (user == null) return 0;
 
-      Query query = FirebaseFirestore.instance
-          .collection('bookings')
-          .where('landlordId', isEqualTo: user.uid)
-          .where('status', isEqualTo: 'pending');
-      if (propertyId != null) {
-        query = query.where('propertyId', isEqualTo: propertyId);
-      }
-
-      final snapshot = await query.count().get();
-      return snapshot.count ?? 0;
-    } catch (e) {
-      return 0;
-    }
-  }
 
   Future<Map<String, dynamic>> _getInterestMetrics(String? propertyId) async {
     try {
@@ -275,10 +299,7 @@ class _LandlordHomeScreenState extends State<LandlordHomeScreen> {
         baseValue = 2.0;
         step = 1.2;
         break;
-      case 'pending':
-        baseValue = 1.0;
-        step = 0.8;
-        break;
+
       default:
         baseValue = 5.0;
         step = 2.0;
@@ -322,48 +343,97 @@ class _LandlordHomeScreenState extends State<LandlordHomeScreen> {
         backgroundColor: Colors.white,
         elevation: 0,
         actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => const LandlordInboxPage(),
-                ),
-              );
-            },
-            child: Text(
-              'Messages',
-              style: GoogleFonts.inter(color: const Color(0xFF0052CC)),
+          if (MediaQuery.of(context).size.width > 700) ...[
+            TextButton(
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => const LandlordInboxPage(),
+                  ),
+                );
+              },
+              child: Text(
+                'Messages',
+                style: GoogleFonts.inter(color: const Color(0xFF0052CC)),
+              ),
             ),
-          ),
-          TextButton(
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => const LandlordActivityPage(),
-                ),
-              );
-            },
-            child: Text(
-              'Activity',
-              style: GoogleFonts.inter(color: const Color(0xFF0052CC)),
+            TextButton(
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => const LandlordActivityPage(),
+                  ),
+                );
+              },
+              child: Text(
+                'Activity',
+                style: GoogleFonts.inter(color: const Color(0xFF0052CC)),
+              ),
             ),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(
-              'Switch to Tenant',
-              style: GoogleFonts.inter(color: const Color(0xFF0052CC)),
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(
+                'Switch to Tenant',
+                style: GoogleFonts.inter(color: const Color(0xFF0052CC)),
+              ),
             ),
-          ),
-          TextButton(
-            onPressed: () => _handleLogout(context),
-            child: Text(
-              'Logout',
-              style: GoogleFonts.inter(color: Colors.red),
+            TextButton(
+              onPressed: () => _handleLogout(context),
+              child: Text(
+                'Logout',
+                style: GoogleFonts.inter(color: Colors.red),
+              ),
             ),
-          ),
+          ] else
+            IconButton(
+              icon: const Icon(Icons.more_vert, color: Colors.black),
+              onPressed: () {
+                showModalBottomSheet(
+                  context: context,
+                  builder: (context) => SafeArea(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ListTile(
+                          leading: const Icon(Icons.message_outlined, color: Color(0xFF0052CC)),
+                          title: const Text('Messages'),
+                          onTap: () {
+                            Navigator.pop(context);
+                            Navigator.push(context, MaterialPageRoute(builder: (context) => const LandlordInboxPage()));
+                          },
+                        ),
+                        ListTile(
+                          leading: const Icon(Icons.history_outlined, color: Color(0xFF0052CC)),
+                          title: const Text('Activity'),
+                          onTap: () {
+                            Navigator.pop(context);
+                            Navigator.push(context, MaterialPageRoute(builder: (context) => const LandlordActivityPage()));
+                          },
+                        ),
+                        ListTile(
+                          leading: const Icon(Icons.swap_horiz, color: Color(0xFF0052CC)),
+                          title: const Text('Switch to Tenant'),
+                          onTap: () {
+                            Navigator.pop(context);
+                            Navigator.pop(context);
+                          },
+                        ),
+                        ListTile(
+                          leading: const Icon(Icons.logout, color: Colors.red),
+                          title: const Text('Logout', style: TextStyle(color: Colors.red)),
+                          onTap: () {
+                            Navigator.pop(context);
+                            _handleLogout(context);
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
@@ -400,226 +470,232 @@ class _LandlordHomeScreenState extends State<LandlordHomeScreen> {
           final userData = snapshot.data!.data() ?? <String, dynamic>{};
           final name = userData['name'] as String? ?? 'Landlord';
 
-          return SingleChildScrollView(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '${_getTimeBasedGreeting()}, $name',
-                  style: GoogleFonts.inter(
-                    fontSize: 24,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                if (_selectedPropertyId != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8.0),
-                    child: Row(
-                      children: [
-                        Text(
-                          'Showing stats for selected property',
-                          style: GoogleFonts.inter(
-                            fontSize: 12,
-                            color: const Color(0xFF0052CC),
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        GestureDetector(
-                          onTap: () {
-                            setState(() {
-                              _selectedPropertyId = null;
-                            });
-                          },
-                          child: const Icon(Icons.close,
-                              size: 16, color: Color(0xFF0052CC)),
-                        ),
-                      ],
-                    ),
-                  ),
-                const SizedBox(height: 20),
-                FutureBuilder<List<Map<String, dynamic>>>(
-                  future: _statsFuture,
-                  builder: (context, snapshot) {
-                    if (snapshot.connectionState == ConnectionState.waiting) {
-                      return const Center(child: CircularProgressIndicator());
-                    }
-
-                    final stats = snapshot.data ?? [
-                      {'label': 'Total Saved', 'value': '0', 'icon': Icons.bookmark_outline, 'color': Colors.green, 'trend': <FlSpot>[]},
-                      {'label': 'Total Listings', 'value': '0', 'icon': Icons.home_work_outlined, 'color': Colors.blue, 'trend': <FlSpot>[]},
-                      {'label': 'Total Views', 'value': '0', 'icon': Icons.visibility_outlined, 'color': Colors.purple, 'trend': <FlSpot>[]},
-                      {'label': 'Pending Requests', 'value': '0', 'icon': Icons.hourglass_empty, 'color': Colors.orange, 'trend': <FlSpot>[]},
-                    ];
-
-                    return GridView.count(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      crossAxisCount: 2,
-                      crossAxisSpacing: 15,
-                      mainAxisSpacing: 15,
-                      childAspectRatio: 1.5,
-                      children: [
-                        _buildStatCardWithSparkline(
-                          stats[0]['label'] as String,
-                          stats[0]['value'] as String,
-                          stats[0]['icon'] as IconData,
-                          stats[0]['color'] as Color,
-                          stats[0]['trend'] as List<FlSpot>,
-                        ),
-                        _buildStatCardWithSparkline(
-                          stats[1]['label'] as String,
-                          stats[1]['value'] as String,
-                          stats[1]['icon'] as IconData,
-                          stats[1]['color'] as Color,
-                          stats[1]['trend'] as List<FlSpot>,
-                        ),
-                        _buildStatCardWithSparkline(
-                          stats[2]['label'] as String,
-                          stats[2]['value'] as String,
-                          stats[2]['icon'] as IconData,
-                          stats[2]['color'] as Color,
-                          stats[2]['trend'] as List<FlSpot>,
-                        ),
-                        _buildStatCardWithSparkline(
-                          stats[3]['label'] as String,
-                          stats[3]['value'] as String,
-                          stats[3]['icon'] as IconData,
-                          stats[3]['color'] as Color,
-                          stats[3]['trend'] as List<FlSpot>,
-                        ),
-                      ],
-                    );
-                  },
-                ),
-                const SizedBox(height: 30),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      'My Listings',
-                      style: GoogleFonts.inter(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    if (_selectedPropertyId != null)
-                      TextButton(
-                        onPressed: () {
-                          setState(() {
-                            _selectedPropertyId = null;
-                          });
-                        },
-                        child: Text(
-                          'Clear Selection',
-                          style: GoogleFonts.inter(
-                            color: const Color(0xFF0052CC),
-                            fontSize: 12,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 15),
-                StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                  stream: _propertiesStream,
-                  builder: (context, snapshot) {
-                    if (snapshot.connectionState == ConnectionState.waiting) {
-                      return const Center(child: CircularProgressIndicator());
-                    }
-
-                    if (snapshot.hasError) {
-                      return Center(child: Text('Error: ${snapshot.error}'));
-                    }
-
-                    if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
-                      return Container(
-                        padding: const EdgeInsets.all(40),
-                        decoration: BoxDecoration(
-                          color: Colors.grey[100],
-                          borderRadius: BorderRadius.circular(16),
-                        ),
-                        child: Column(
-                          children: [
-                            Icon(
-                              Icons.home_work_outlined,
-                              size: 60,
-                              color: Colors.grey[400],
+          return Column(
+            children: [
+              ConnectivityBanner(isOffline: _isOffline),
+              Expanded(
+                child: RefreshIndicator(
+                  onRefresh: _handleRefresh,
+                  color: const Color(0xFF0052CC),
+                  child: SingleChildScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+                  child: Center(
+                    child: Container(
+                      constraints: const BoxConstraints(maxWidth: 1200),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${_getTimeBasedGreeting()}, $name',
+                            style: GoogleFonts.inter(
+                              fontSize: 24,
+                              fontWeight: FontWeight.bold,
                             ),
-                            const SizedBox(height: 16),
-                            Text(
-                              'No listings yet',
-                              style: GoogleFonts.inter(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w600,
-                                color: Colors.grey[600],
+                          ),
+                          if (_selectedPropertyId != null)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 8.0),
+                              child: Row(
+                                children: [
+                                  Text(
+                                    'Showing stats for selected property',
+                                    style: GoogleFonts.inter(
+                                      fontSize: 12,
+                                      color: const Color(0xFF0052CC),
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  GestureDetector(
+                                    onTap: () {
+                                      setState(() {
+                                        _selectedPropertyId = null;
+                                      });
+                                    },
+                                    child: const Icon(Icons.close,
+                                        size: 16, color: Color(0xFF0052CC)),
+                                  ),
+                                ],
                               ),
                             ),
-                            const SizedBox(height: 8),
-                            Text(
-                              'Add your first property listing to get started.',
-                              style: GoogleFonts.poppins(
-                                fontSize: 14,
-                                color: Colors.grey[500],
+                          LayoutBuilder(
+                            builder: (context, constraints) {
+                              final isMobile = constraints.maxWidth < 600;
+                              final isTablet = constraints.maxWidth >= 600 && constraints.maxWidth < 1000;
+                              final crossAxisCount = isMobile ? 2 : (isTablet ? 2 : 4);
+
+                              return FutureBuilder<List<Map<String, dynamic>>>(
+                                future: _statsFuture,
+                                builder: (context, snapshot) {
+                                  if (snapshot.connectionState == ConnectionState.waiting) {
+                                    return const Center(child: CircularProgressIndicator());
+                                  }
+
+                                  final stats = snapshot.data ?? [
+                                    {'label': 'Total Saved', 'value': '0', 'icon': Icons.bookmark_outline, 'color': Colors.green, 'trend': <FlSpot>[]},
+                                    {'label': 'Total Listings', 'value': '0', 'icon': Icons.home_work_outlined, 'color': Colors.blue, 'trend': <FlSpot>[]},
+                                    {'label': 'Total Views', 'value': '0', 'icon': Icons.visibility_outlined, 'color': Colors.purple, 'trend': <FlSpot>[]},
+                                    {'label': 'Pending Requests', 'value': '0', 'icon': Icons.hourglass_empty, 'color': Colors.orange, 'trend': <FlSpot>[]},
+                                  ];
+
+                                  return GridView.builder(
+                                    shrinkWrap: true,
+                                    physics: const NeverScrollableScrollPhysics(),
+                                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                                      crossAxisCount: crossAxisCount,
+                                      crossAxisSpacing: 15,
+                                      mainAxisSpacing: 15,
+                                      childAspectRatio: isMobile ? 1.5 : 2.0,
+                                    ),
+                                    itemCount: 4,
+                                    itemBuilder: (context, index) {
+                                      return _buildStatCardWithSparkline(
+                                        stats[index]['label'] as String,
+                                        stats[index]['value'] as String,
+                                        stats[index]['icon'] as IconData,
+                                        stats[index]['color'] as Color,
+                                        stats[index]['trend'] as List<FlSpot>,
+                                      );
+                                    },
+                                  );
+                                },
+                              );
+                            },
+                          ),
+                          const SizedBox(height: 30),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                'My Listings',
+                                style: GoogleFonts.inter(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.bold,
+                                ),
                               ),
-                            ),
-                          ],
-                        ),
-                      );
-                    }
+                              if (_selectedPropertyId != null)
+                                TextButton(
+                                  onPressed: () {
+                                    setState(() {
+                                      _selectedPropertyId = null;
+                                    });
+                                  },
+                                  child: Text(
+                                    'Clear Selection',
+                                    style: GoogleFonts.inter(
+                                      color: const Color(0xFF0052CC),
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 15),
+                          StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                            stream: _propertiesStream,
+                            builder: (context, snapshot) {
+                              if (snapshot.connectionState == ConnectionState.waiting) {
+                                return const Center(child: CircularProgressIndicator());
+                              }
 
-                    final properties = snapshot.data!.docs;
+                              if (snapshot.hasError) {
+                                return Center(child: Text('Error: ${snapshot.error}'));
+                              }
 
-                    return SizedBox(
-                      height: 140,
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        itemCount: properties.length,
-                        separatorBuilder: (context, index) =>
-                            const SizedBox(width: 15),
-                        itemBuilder: (context, index) {
-                          final doc = properties[index];
-                          final data = doc.data();
-                          final name = data['name'] as String? ?? 'Untitled';
-                          final location =
-                              data['location'] as String? ?? 'Unknown';
-                          final price = data['price'] as String? ?? '0';
-                          final mediaUrls =
-                              data['mediaUrls'] as List<dynamic>? ?? [];
-                          final imageUrl = mediaUrls.isNotEmpty
-                              ? mediaUrls.first.toString()
-                              : '';
+                              if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
+                                return Container(
+                                  padding: const EdgeInsets.all(40),
+                                  decoration: BoxDecoration(
+                                    color: Colors.grey[100],
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                  child: Column(
+                                    children: [
+                                      Icon(
+                                        Icons.home_work_outlined,
+                                        size: 60,
+                                        color: Colors.grey[400],
+                                      ),
+                                      const SizedBox(height: 16),
+                                      Text(
+                                        'No listings yet',
+                                        style: GoogleFonts.inter(
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.w600,
+                                          color: Colors.grey[600],
+                                        ),
+                                      ),
+                                      const SizedBox(height: 8),
+                                      Text(
+                                        'Add your first property listing to get started.',
+                                        style: GoogleFonts.poppins(
+                                          fontSize: 14,
+                                          color: Colors.grey[500],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              }
 
-                          final isSelected = _selectedPropertyId == doc.id;
+                              final properties = snapshot.data!.docs;
 
-                          return _buildMiniListingCard(
-                            name: name,
-                            location: location,
-                            price: price,
-                            imageUrl: imageUrl,
-                            isSelected: isSelected,
-                            onTap: () => _handlePropertySelect(doc.id),
-                            onEdit: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (context) =>
-                                      LandlordPropertyForm(property: doc),
+                              return SizedBox(
+                                height: 140,
+                                child: ListView.separated(
+                                  scrollDirection: Axis.horizontal,
+                                  itemCount: properties.length,
+                                  separatorBuilder: (context, index) =>
+                                      const SizedBox(width: 15),
+                                  itemBuilder: (context, index) {
+                                    final doc = properties[index];
+                                    final data = doc.data();
+                                    final name = data['name'] as String? ?? 'Untitled';
+                                    final location =
+                                        data['location'] as String? ?? 'Unknown';
+                                    final price = data['price'] as String? ?? '0';
+                                    final mediaUrls =
+                                        data['mediaUrls'] as List<dynamic>? ?? [];
+                                    final imageUrl = mediaUrls.isNotEmpty
+                                        ? mediaUrls.first.toString()
+                                        : '';
+
+                                    final isSelected = _selectedPropertyId == doc.id;
+
+                                    return _buildMiniListingCard(
+                                      name: name,
+                                      location: location,
+                                      price: price,
+                                      imageUrl: imageUrl,
+                                      isSelected: isSelected,
+                                      onTap: () => _handlePropertySelect(doc.id),
+                                      onEdit: () {
+                                        Navigator.push(
+                                          context,
+                                          MaterialPageRoute(
+                                            builder: (context) =>
+                                                LandlordPropertyForm(property: doc),
+                                          ),
+                                        );
+                                      },
+                                      onDelete: () {
+                                        _deleteProperty(context, doc.id);
+                                      },
+                                    );
+                                  },
                                 ),
                               );
                             },
-                            onDelete: () {
-                              _deleteProperty(context, doc.id);
-                            },
-                          );
-                        },
+                          ),
+                        ],
                       ),
-                    );
-                  },
+                    ),
+                  ),
                 ),
-              ],
+              ),
             ),
+            ],
           );
         },
       ),
@@ -631,20 +707,17 @@ class _LandlordHomeScreenState extends State<LandlordHomeScreen> {
 
     final listingsFuture = _getTotalListings(uid, propertyId: propertyId);
     final viewsFuture = _getTotalViews(propertyId);
-    final pendingFuture = _getPendingRequests(propertyId);
     final interestFuture = _getInterestMetrics(propertyId);
 
     final results = await Future.wait([
       listingsFuture,
       viewsFuture,
-      pendingFuture,
       interestFuture,
     ]);
 
     final listings = results[0] as int;
     final views = results[1] as int;
-    final pending = results[2] as int;
-    final interestData = results[3] as Map<String, dynamic>;
+    final interestData = results[2] as Map<String, dynamic>;
     final saves = interestData['saves'] as int;
     // bookings not shown in UI
 
@@ -671,11 +744,11 @@ class _LandlordHomeScreenState extends State<LandlordHomeScreen> {
         'trend': _generateTrendData('views', propertyId),
       },
       {
-        'label': 'Pending Requests',
-        'value': pending.toString(),
-        'icon': Icons.hourglass_empty,
+        'label': 'Tenant Reach',
+        'value': (saves * 1.5).toInt().toString(), // Mocked aggregate
+        'icon': Icons.people_outline,
         'color': Colors.orange,
-        'trend': _generateTrendData('pending', propertyId),
+        'trend': _generateTrendData('interest', propertyId),
       },
     ];
   }
@@ -787,23 +860,17 @@ class _LandlordHomeScreenState extends State<LandlordHomeScreen> {
               ClipRRect(
                 borderRadius: BorderRadius.circular(8),
                 child: imageUrl.isNotEmpty
-                    ? Image.network(
-                        imageUrl,
-                        width: 50,
-                        height: 50,
+                    ? CachedNetworkImage(
+                        imageUrl: imageUrl,
+                        width: 80,
+                        height: 80,
                         fit: BoxFit.cover,
-                        errorBuilder: (context, error, stackTrace) {
-                          return Container(
-                            width: 50,
-                            height: 50,
-                            color: Colors.grey[200],
-                            child: const Icon(Icons.home, color: Colors.grey),
-                          );
-                        },
+                        placeholder: (context, url) => Container(color: Colors.grey[200]),
+                        errorWidget: (context, url, error) => Container(color: Colors.grey[300]),
                       )
                     : Container(
-                        width: 50,
-                        height: 50,
+                        width: 80,
+                        height: 80,
                         color: Colors.grey[200],
                         child: const Icon(Icons.home, color: Colors.grey),
                       ),

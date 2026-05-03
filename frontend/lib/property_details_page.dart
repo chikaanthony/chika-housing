@@ -7,9 +7,12 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:intl/intl.dart';
 import 'package:vector_math/vector_math_64.dart' show Matrix4;
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
 import 'landlord_profile_page.dart';
 import 'chat_page.dart';
-import 'booking_request_pending_page.dart';
+import 'full_screen_map_page.dart';
+import 'utils/geocoding_helper.dart';
 
 class PropertyDetailsPage extends StatefulWidget {
   final String title;
@@ -29,7 +32,12 @@ class PropertyDetailsPage extends StatefulWidget {
     this.description,
     this.amenities,
     required this.propertyId,
+    this.userLatitude,
+    this.userLongitude,
   });
+
+  final double? userLatitude;
+  final double? userLongitude;
 
   @override
   State<PropertyDetailsPage> createState() => _PropertyDetailsPageState();
@@ -50,9 +58,6 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
   Map<String, dynamic>? _landlordData;
   String? _landlordId;
   bool _isLoadingLandlord = true;
-  bool _hasBooked = false;
-  String? _bookingStatus;
-  String? _bookingId;
   double? _propertyLat;
   double? _propertyLng;
 
@@ -61,7 +66,6 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
     super.initState();
     _loadCurrentMedia();
     _fetchLandlordInfo();
-    // _checkExistingBooking();
     _loadPropertyCoordinates();
     // Increment view count every time property details are opened
     FirebaseFirestore.instance
@@ -185,31 +189,6 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
     }
   }
 
-  Future<void> _checkExistingBooking() async {
-    final user = _auth.currentUser;
-    if (user == null) return;
-
-    try {
-      final bookingQuery = await _firestore
-          .collection('bookings')
-          .where('tenantId', isEqualTo: user.uid)
-          .where('propertyId', isEqualTo: widget.propertyId)
-          .limit(1)
-          .get();
-
-      if (bookingQuery.docs.isNotEmpty) {
-        final booking = bookingQuery.docs.first;
-        setState(() {
-          _bookingId = booking.id;
-          _bookingStatus = booking['status'] as String?;
-          _hasBooked = true;
-        });
-      }
-    } catch (e) {
-      // Silent fail
-    }
-   }
-
    Future<void> _loadPropertyCoordinates() async {
      try {
        final doc = await _firestore.collection('properties').doc(widget.propertyId).get();
@@ -226,97 +205,6 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
        // Silently fail; will fallback to address search
      }
    }
-
-    Future<void> _createBooking() async {
-      final user = _auth.currentUser;
-      if (user == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Please log in to book a property')),
-        );
-        return;
-      }
-
-      if (_hasBooked) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('You have already booked this property')),
-        );
-        return;
-      }
-
-      try {
-        // Use data from widget to avoid extra fetch inconsistency
-        final propertyTitle = widget.title;
-        final propertyImage = widget.mediaUrls.isNotEmpty ? widget.mediaUrls.first : null;
-
-        // Fetch property document to get landlordId
-        final propertyDoc = await _firestore
-            .collection('properties')
-            .doc(widget.propertyId)
-            .get();
-
-        if (!propertyDoc.exists) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Property not found')),
-          );
-          return;
-        }
-
-        final propertyData = propertyDoc.data() as Map<String, dynamic>;
-        final landlordId = propertyData['ownerUid'] as String?;
-        if (landlordId == null) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Cannot book: Landlord information missing')),
-          );
-          return;
-        }
-
-        final userDoc = await _firestore.collection('users').doc(user.uid).get();
-        final userData = userDoc.data() ?? {};
-        final tenantName = userData['name'] ?? 'Anonymous';
-        final tenantPhoto = userData['photoUrl'] ?? '';
-
-        final bookingDoc = await _firestore.collection('bookings').add({
-          'tenantId': user.uid,
-          'tenantName': tenantName,
-          'tenantPhoto': tenantPhoto,
-          'landlordId': landlordId,
-          'propertyId': widget.propertyId,
-          'propertyTitle': propertyTitle,
-          'propertyImage': propertyImage ?? '',
-          'status': 'pending',
-          'createdAt': FieldValue.serverTimestamp(),
-        });
-
-        setState(() {
-          _hasBooked = true;
-          _bookingId = bookingDoc.id;
-          _bookingStatus = 'pending';
-        });
-
-        // Navigate to booking pending page
-        if (!mounted) return;
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(
-            builder: (context) => BookingRequestPendingPage(
-              bookingId: bookingDoc.id,
-              propertyId: widget.propertyId,
-              propertyTitle: propertyTitle,
-              propertyImage: propertyImage,
-              landlordId: landlordId,
-              landlordName: _landlordData != null ? _landlordData!['name'] ?? 'Landlord' : 'Landlord',
-              landlordPhoto: _landlordData?['photoUrl'] ?? '',
-              landlordPhone: _landlordData?['phone'] ?? '',
-            ),
-          ),
-        );
-      } catch (e) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to create booking: $e')),
-        );
-      }
-    }
-
 
   Future<void> _openChat() async {
     final user = _auth.currentUser;
@@ -358,7 +246,7 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
     final screenWidth = MediaQuery.of(context).size.width;
     final screenHeight = MediaQuery.of(context).size.height;
     final isDesktop = screenWidth > 900;
-    final formattedPrice = '₦${NumberFormat('#,###').format(int.tryParse(widget.price.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0)}/yr';
+    final formattedPrice = '\u20A6${NumberFormat('#,###').format(int.tryParse(widget.price.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0)}/yr';
     if (isDesktop) {
       return Scaffold(
         backgroundColor: Colors.white,
@@ -632,6 +520,7 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
         return Image.network(
           currentUrl,
           fit: BoxFit.cover,
+          cacheWidth: 800,
           loadingBuilder: (context, child, loadingProgress) {
             if (loadingProgress == null) return child;
             return const Center(child: CircularProgressIndicator());
@@ -644,21 +533,23 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
           },
         );
       } else {
-        return Image.network(currentUrl, fit: BoxFit.cover);
+        return Image.network(currentUrl, fit: BoxFit.cover, cacheWidth: 800);
       }
     }
    }
 
   Future<void> _callLandlord() async {
-    if (_landlordData == null || _landlordData!['phone'] == null) {
+    final phone = _landlordData?['phone']?.toString();
+    if (phone == null || phone.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Phone number not available')),
+        const SnackBar(content: Text('Landlord contact information unavailable')),
       );
       return;
     }
 
-    final phone = _landlordData!['phone'].toString();
-    final Uri phoneUri = Uri(scheme: 'tel', path: phone);
+    // Sanitize: remove non-numeric except '+'
+    final cleanPhone = phone.replaceAll(RegExp(r'[^\d+]'), '');
+    final Uri phoneUri = Uri(scheme: 'tel', path: cleanPhone);
     
     if (await canLaunchUrl(phoneUri)) {
       await launchUrl(phoneUri);
@@ -672,16 +563,18 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
   }
 
   Future<void> _openWhatsApp() async {
-    if (_landlordData == null || _landlordData!['phone'] == null) {
+    final phone = _landlordData?['phone']?.toString();
+    if (phone == null || phone.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Phone number not available')),
+        const SnackBar(content: Text('Landlord contact information unavailable')),
       );
       return;
     }
 
-    final phone = _landlordData!['phone'].toString();
+    // Sanitize: remove non-numeric except '+'
     final cleanPhone = phone.replaceAll(RegExp(r'[^\d+]'), '');
-    final Uri whatsappUri = Uri.parse('https://wa.me/$cleanPhone');
+    final message = Uri.encodeComponent("I am interested in your property.");
+    final Uri whatsappUri = Uri.parse('https://wa.me/$cleanPhone?text=$message');
     
     if (await canLaunchUrl(whatsappUri)) {
       await launchUrl(whatsappUri, mode: LaunchMode.externalApplication);
@@ -692,7 +585,7 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
         );
       }
     }
-   }
+  }
 
   Widget _buildExpandableDescription() {
     final description = widget.description ?? 'No description provided.';
@@ -710,8 +603,7 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
               text: textSpan,
               maxLines: _isDescriptionExpanded ? null : 3,
               textDirection: ui.TextDirection.ltr,
-            );
-            textPainter.layout(maxWidth: constraints.maxWidth);
+            )..layout(maxWidth: constraints.maxWidth);
 
             final isOverflowing = textPainter.didExceedMaxLines;
 
@@ -797,9 +689,7 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
                           transform: Matrix4.identity(),
                           transformHitTests: true,
                           child: InteractiveViewer(
-                            child: url.startsWith('http')
-                                ? Image.network(url, fit: BoxFit.contain)
-                                : Image.network(url, fit: BoxFit.contain),
+                            child: Image.network(url, fit: BoxFit.contain),
                           ),
                         );
                       },
@@ -1022,26 +912,167 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
   }
 
   Widget _buildLocationSection() {
-    return InkWell(
-      onTap: () async {
-        Uri uri;
-        if (_propertyLat != null && _propertyLng != null) {
-          uri = Uri.parse('https://www.google.com/maps/search/?api=1&query=$_propertyLat,$_propertyLng');
-        } else {
-          final address = Uri.encodeComponent(widget.location);
-          uri = Uri.parse('https://www.google.com/maps/search/?api=1&query=$address');
-        }
-        await launchUrl(uri, mode: LaunchMode.externalApplication);
-      },
-      child: Row(
-        children: [
-          const Icon(Icons.location_on, color: Colors.grey, size: 18),
-          const SizedBox(width: 6),
-          Expanded(child: Text(widget.location, style: const TextStyle(color: Color(0xFF616161), fontSize: 15), maxLines: 1, overflow: TextOverflow.ellipsis)),
-          const Text('View on Map', style: TextStyle(color: Color(0xFF0052CC), fontWeight: FontWeight.bold, fontSize: 13)),
-          const Icon(Icons.arrow_forward_ios, size: 12, color: Color(0xFF0052CC)),
-        ],
-      ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        InkWell(
+          onTap: () async {
+            if (_propertyLat != null && _propertyLng != null) {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => FullScreenMapPage(
+                    latitude: _propertyLat!,
+                    longitude: _propertyLng!,
+                    propertyTitle: widget.title,
+                    locationAddress: widget.location,
+                  ),
+                ),
+              );
+            } else {
+              // Fallback: Try geocoding
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Locating on map...'), duration: Duration(seconds: 1)),
+              );
+              
+              final coords = await GeocodingHelper.getCoordinatesFromAddress(
+                widget.location,
+                userLat: widget.userLatitude,
+                userLon: widget.userLongitude,
+              );
+              
+              if (!context.mounted) return;
+              
+              if (coords != null) {
+                // Self-healing: Save coordinates to Firestore
+                FirebaseFirestore.instance
+                    .collection('properties')
+                    .doc(widget.propertyId)
+                    .update({
+                  'latitude': coords['latitude'],
+                  'longitude': coords['longitude'],
+                }).catchError((e) => debugPrint('Error saving coords: $e'));
+
+                if (!context.mounted) return;
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => FullScreenMapPage(
+                      latitude: coords['latitude']! ,
+                      longitude: coords['longitude']!,
+                      propertyTitle: widget.title,
+                      locationAddress: widget.location,
+                    ),
+                  ),
+                );
+              } else {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Could not find this location on the map')),
+                );
+              }
+            }
+          },
+          borderRadius: BorderRadius.circular(12),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(
+              children: [
+                const Icon(Icons.location_on, color: Color(0xFF0052CC), size: 18),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    widget.location,
+                    style: const TextStyle(
+                      color: Color(0xFF0052CC),
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      decoration: TextDecoration.underline,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        AnimatedSize(
+          duration: const Duration(milliseconds: 500),
+          curve: Curves.easeInOut,
+          child: _propertyLat != null && _propertyLng != null
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const SizedBox(height: 16),
+                    Container(
+                      height: 180,
+                      width: double.infinity,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: Colors.grey.shade200),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withAlpha(5),
+                            blurRadius: 10,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(20),
+                        child: FlutterMap(
+                          options: MapOptions(
+                            initialCenter: LatLng(_propertyLat!, _propertyLng!),
+                            initialZoom: 14.0,
+                          ),
+                          children: [
+                            TileLayer(
+                              urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                              userAgentPackageName: 'com.chika.app',
+                            ),
+                            MarkerLayer(
+                              markers: [
+                                Marker(
+                                  point: LatLng(_propertyLat!, _propertyLng!),
+                                  width: 40,
+                                  height: 40,
+                                  child: const Icon(
+                                    Icons.location_pin,
+                                    color: Colors.red,
+                                    size: 40,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextButton.icon(
+                      onPressed: () async {
+                        final uri = Uri.parse(
+                          'https://www.google.com/maps/search/?api=1&query=$_propertyLat,$_propertyLng',
+                        );
+                        if (await canLaunchUrl(uri)) {
+                          await launchUrl(uri, mode: LaunchMode.externalApplication);
+                        }
+                      },
+                      icon: const Icon(Icons.directions, size: 16, color: Color(0xFF0052CC)),
+                      label: const Text(
+                        'Get Directions',
+                        style: TextStyle(
+                          color: Color(0xFF0052CC),
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                  ],
+                )
+              : const SizedBox.shrink(),
+        ),
+      ],
     );
   }
 
@@ -1110,50 +1141,25 @@ class _PropertyDetailsPageState extends State<PropertyDetailsPage> {
         ),
         child: Row(
           children: [
-            _iconCircleButton(icon: Icons.message_outlined, onTap: _openChat),
-            const SizedBox(width: 14),
-            if (_hasBooked && (_bookingStatus == 'confirmed' || _bookingStatus == 'pending')) ...[
-              _iconCircleButton(icon: Icons.phone, onTap: _callLandlord),
-              const SizedBox(width: 12),
-              _iconCircleButton(icon: Icons.chat, onTap: _openWhatsApp),
-              const SizedBox(width: 14),
-            ],
             Expanded(
-              child: _hasBooked
-                  ? Center(
-                      child: Text(
-                        _bookingStatus == 'pending' ? 'Request Pending' : 'Booking Confirmed',
-                        style: TextStyle(color: _bookingStatus == 'pending' ? Colors.orange : Colors.green, fontWeight: FontWeight.bold, fontSize: 16),
-                      ),
-                    )
-                  : SizedBox(
-                      height: 56,
-                      child: ElevatedButton(
-                        onPressed: () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (context) => BookingRequestPendingPage(
-                                bookingId: 'temp_booking_' + DateTime.now().millisecondsSinceEpoch.toString(),
-                                propertyId: widget.propertyId,
-                                propertyTitle: widget.title,
-                                propertyImage: widget.mediaUrls.isNotEmpty ? widget.mediaUrls.first.toString() : null,
-                                landlordId: _landlordId ?? '',
-                                landlordName: _landlordData != null ? _landlordData!['name'] ?? 'Landlord' : 'Landlord',
-                                landlordPhoto: _landlordData?['photoUrl'] ?? '',
-                                landlordPhone: _landlordData?['phone'] ?? '',
-                              ),
-                            ),
-                          );
-                        },
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF0052CC),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                        ),
-                        child: const Text('Book Now', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
-                      ),
-                    ),
+              child: SizedBox(
+                height: 56,
+                child: ElevatedButton.icon(
+                  onPressed: _openChat,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF0052CC),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                    elevation: 0,
+                  ),
+                  icon: const Icon(Icons.message_outlined, color: Colors.white),
+                  label: const Text('Chat with Landlord', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                ),
+              ),
             ),
+            const SizedBox(width: 12),
+            _iconCircleButton(icon: Icons.phone, onTap: _callLandlord),
+            const SizedBox(width: 12),
+            _iconCircleButton(icon: Icons.chat, onTap: _openWhatsApp),
           ],
         ),
       ),

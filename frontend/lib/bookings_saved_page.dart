@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // Refreshed to resolve library summary issue
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:intl/intl.dart';
@@ -255,6 +255,7 @@ class _SavedTabState extends State<SavedTab> {
                                     child: Image.network(
                                       mediaUrls[0],
                                       fit: BoxFit.cover,
+                                      cacheWidth: 300,
                                       errorBuilder: (context, error, stackTrace) => const Icon(
                                         Icons.home,
                                         color: Colors.grey,
@@ -422,14 +423,23 @@ class BookingsTab extends StatelessWidget {
 
                 String title = 'Unknown Property';
                 String imageUrl = '';
+                String location = 'Unknown Location';
+                String price = '0';
+                List<String> mediaUrls = [];
+                String? description;
+                List<String> amenities = [];
                 
                 if (propertySnapshot.hasData && propertySnapshot.data!.exists) {
                   final propertyData = propertySnapshot.data!.data() as Map<String, dynamic>;
                   title = propertyData['title'] ?? propertyData['name'] ?? 'Unknown Property';
-                  final mediaUrls = propertyData['mediaUrls'] as List<dynamic>? ?? [];
+                  location = propertyData['location'] ?? 'Unknown Location';
+                  price = propertyData['price']?.toString() ?? '0';
+                  mediaUrls = List<String>.from(propertyData['mediaUrls'] ?? []);
                   if (mediaUrls.isNotEmpty) {
                     imageUrl = mediaUrls.first.toString();
                   }
+                  description = propertyData['description'] as String?;
+                  amenities = List<String>.from(propertyData['amenities'] ?? []);
                 }
 
                 final date = createdAt != null
@@ -444,6 +454,11 @@ class BookingsTab extends StatelessWidget {
                   landlordId: landlordId,
                   bookingId: bookingDoc.id,
                   propertyId: propertyId,
+                  price: price,
+                  location: location,
+                  mediaUrls: mediaUrls,
+                  description: description,
+                  amenities: amenities,
                 );
               },
             );
@@ -462,6 +477,11 @@ class BookingCard extends StatelessWidget {
   final String landlordId;
   final String bookingId;
   final String propertyId;
+  final String price;
+  final String location;
+  final List<String> mediaUrls;
+  final String? description;
+  final List<String> amenities;
 
   const BookingCard({
     super.key,
@@ -472,6 +492,11 @@ class BookingCard extends StatelessWidget {
     required this.landlordId,
     required this.bookingId,
     required this.propertyId,
+    required this.price,
+    required this.location,
+    required this.mediaUrls,
+    this.description,
+    required this.amenities,
   });
 
   @override
@@ -497,121 +522,146 @@ class BookingCard extends StatelessWidget {
         statusBackground = Colors.grey[50]!;
     }
 
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white,
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () {
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (context) => PropertyDetailsPage(
+                title: title,
+                price: price,
+                location: location,
+                mediaUrls: mediaUrls,
+                description: description,
+                amenities: amenities,
+                propertyId: propertyId,
+              ),
+            ),
+          );
+        },
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.grey[200]!),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Property Image
-          Container(
-            width: 72,
-            height: 72,
-            decoration: BoxDecoration(
-              color: Colors.grey[200],
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: imageUrl.isNotEmpty
-                ? ClipRRect(
-                    borderRadius: BorderRadius.circular(14),
-                    child: Image.network(
-                      imageUrl,
-                      fit: BoxFit.cover,
-                      errorBuilder: (context, error, stackTrace) => const Icon(
-                        Icons.home,
-                        color: Colors.grey,
-                        size: 28,
-                      ),
-                    ),
-                  )
-                : const Icon(Icons.home, color: Colors.grey, size: 28),
+        child: Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: Colors.grey[200]!),
           ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 16,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Property Image
+              Container(
+                width: 72,
+                height: 72,
+                decoration: BoxDecoration(
+                  color: Colors.grey[200],
+                  borderRadius: BorderRadius.circular(14),
                 ),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: statusBackground,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Text(
-                        status[0].toUpperCase() + status.substring(1),
-                        style: TextStyle(
-                          color: statusColor,
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      'Requested: $date',
-                      style: const TextStyle(color: Colors.grey, fontSize: 12),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                // Action Buttons
-                Row(
-                  children: [
-                    // Message Landlord button
-                    Expanded(
-                      child: ElevatedButton.icon(
-                        onPressed: () => _openChat(context, landlordId, title, imageUrl),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: BookingsSavedPage._primaryColor,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
+                child: imageUrl.isNotEmpty
+                    ? ClipRRect(
+                        borderRadius: BorderRadius.circular(14),
+                        child: Image.network(
+                          imageUrl,
+                          fit: BoxFit.cover,
+                          cacheWidth: 300,
+                          errorBuilder: (context, error, stackTrace) => const Icon(
+                            Icons.home,
+                            color: Colors.grey,
+                            size: 28,
                           ),
-                          padding: const EdgeInsets.symmetric(vertical: 8),
                         ),
-                        icon: const Icon(Icons.message, size: 16),
-                        label: const Text(
-                          'Message',
-                          style: TextStyle(fontSize: 12),
-                        ),
+                      )
+                    : const Icon(Icons.home, color: Colors.grey, size: 28),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 16,
                       ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    const SizedBox(width: 8),
-                    // View Profile button
-                    if (landlordId.isNotEmpty)
-                      TextButton.icon(
-                        onPressed: () => _viewProfile(context, landlordId, status),
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                          minimumSize: const Size(0, 36),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: statusBackground,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            status[0].toUpperCase() + status.substring(1),
+                            style: TextStyle(
+                              color: statusColor,
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
                         ),
-                        icon: const Icon(Icons.person_outline, size: 16),
-                        label: const Text(
-                          'View Profile',
-                          style: TextStyle(fontSize: 12),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Requested: $date',
+                          style: const TextStyle(color: Colors.grey, fontSize: 12),
                         ),
-                      ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    // Action Buttons
+                    Row(
+                      children: [
+                        // Message Landlord button
+                        Expanded(
+                          child: ElevatedButton.icon(
+                            onPressed: () => _openChat(context, landlordId, title, imageUrl),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: BookingsSavedPage._primaryColor,
+                              foregroundColor: Colors.white, // High contrast text/icon
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              elevation: 0,
+                            ),
+                            icon: const Icon(Icons.message, size: 16, color: Colors.white),
+                            label: const Text(
+                              'Message',
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        // View Profile button
+                        if (landlordId.isNotEmpty)
+                          TextButton.icon(
+                            onPressed: () => _viewProfile(context, landlordId, status),
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                              minimumSize: const Size(0, 36),
+                            ),
+                            icon: const Icon(Icons.person_outline, size: 16),
+                            label: const Text(
+                              'View Profile',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ),
+                      ],
+                    ),
                   ],
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }

@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 import 'dart:convert';
+import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -9,7 +10,9 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:http/http.dart' as http;
-import 'config/maps_config.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
+import 'widgets/chika_loading.dart';
 
 class LandlordPropertyForm extends StatefulWidget {
   final DocumentSnapshot? property;
@@ -36,6 +39,37 @@ class _LandlordPropertyFormState extends State<LandlordPropertyForm> {
   bool _isVerifying = false;
   double? _selectedLat;
   double? _selectedLng;
+
+  // Systematic Location Variables
+  String _selectedCountry = 'Nigeria';
+  String? _selectedState;
+  String? _selectedCity;
+  final TextEditingController _streetController = TextEditingController();
+
+  static const List<String> _nigerianStates = [
+    'Abia', 'Adamawa', 'Akwa Ibom', 'Anambra', 'Bauchi', 'Bayelsa', 'Benue', 'Borno',
+    'Cross River', 'Delta', 'Ebonyi', 'Edo', 'Ekiti', 'Enugu', 'FCT - Abuja', 'Gombe',
+    'Imo', 'Jigawa', 'Kaduna', 'Kano', 'Katsina', 'Kebbi', 'Kogi', 'Kwara', 'Lagos',
+    'Nasarawa', 'Niger', 'Ogun', 'Ondo', 'Osun', 'Oyo', 'Plateau', 'Rivers', 'Sokoto',
+    'Taraba', 'Yobe', 'Zamfara'
+  ];
+
+  static const Map<String, List<String>> _stateCities = {
+    'Akwa Ibom': ['Uyo', 'Eket', 'Ikot Ekpene', 'Oron', 'Ikot Abasi', 'Mkpat Enin', 'Abak', 'Etinan'],
+    'Lagos': ['Ikeja', 'Lagos Island', 'Lekki', 'Victoria Island', 'Ajah', 'Ikorodu', 'Surulere', 'Epe', 'Badagry'],
+    'FCT - Abuja': ['Garki', 'Wuse', 'Maitama', 'Asokoro', 'Kuje', 'Gwagwalada', 'Bwari', 'Lugbe'],
+    'Rivers': ['Port Harcourt', 'Obio-Akpor', 'Bonny', 'Eleme', 'Oyigbo'],
+    'Cross River': ['Calabar', 'Akamkpa', 'Ikom', 'Ogoja'],
+    'Delta': ['Asaba', 'Warri', 'Sapele', 'Agbor', 'Ughelli'],
+    'Enugu': ['Enugu City', 'Nsukka', 'Oji River'],
+    'Oyo': ['Ibadan', 'Ogbomosho', 'Oyo Town', 'Iseyin'],
+    'Anambra': ['Awka', 'Onitsha', 'Nnewi', 'Ekwulobia'],
+    'Abia': ['Umuahia', 'Aba', 'Ohafia'],
+    'Edo': ['Benin City', 'Auchi', 'Ekpoma'],
+    'Kano': ['Kano City', 'Wudil', 'Gwarzo'],
+    'Kaduna': ['Kaduna City', 'Zaria', 'Kafanchan'],
+    'Ogun': ['Abeokuta', 'Ijebu Ode', 'Sagamu', 'Ota'],
+  };
 
   static const List<String> _amenityOptions = [
     '24/7 Light',
@@ -72,6 +106,12 @@ class _LandlordPropertyFormState extends State<LandlordPropertyForm> {
     _selectedLng = data['longitude'] as double?;
     _locationSelected = true;
 
+    // Load systematic location if available
+    if (data['country'] != null) _selectedCountry = data['country'];
+    if (data['state'] != null) _selectedState = data['state'];
+    if (data['city'] != null) _selectedCity = data['city'];
+    if (data['street'] != null) _streetController.text = data['street'];
+
     final mediaUrls = data['mediaUrls'] as List<dynamic>? ?? [];
     if (mediaUrls.isNotEmpty) {
       _urlControllers.clear();
@@ -99,73 +139,23 @@ class _LandlordPropertyFormState extends State<LandlordPropertyForm> {
     }
   }
 
-  Future<void> _verifyLocation() async {
-     final address = _locationController.text.trim();
-     if (address.isEmpty) {
-       ScaffoldMessenger.of(context).showSnackBar(
-         const SnackBar(content: Text('Please enter a location first')),
-       );
-       return;
-     }
-
-     setState(() {
-       _isVerifying = true;
-     });
-
-      try {
-        final encodedAddress = Uri.encodeComponent(address);
-        final url = Uri.parse(
-          '${MapsConfig.geocodingBaseUrl}?address=$encodedAddress&key=${MapsConfig.googleMapsKey}',
-        );
-
-        final response = await http.get(url);
-
-        // Chrome web CORS fix: status 0 means request blocked
-        if (response.statusCode == 0) {
-          throw Exception('HTTP status 0 - Possible CORS restriction. Try: chrome.exe --disable-web-security --user-data-dir="C:\\temp"');
-        }
-
-        if (response.statusCode == 200) {
-         final data = jsonDecode(response.body);
-         if (data['status'] == 'OK' && data['results'] != null && data['results'].isNotEmpty) {
-           final result = data['results'][0];
-           final location = result['geometry']['location'];
-           setState(() {
-             _selectedLat = location['lat'] as double?;
-             _selectedLng = location['lng'] as double?;
-             _locationSelected = true;
-           });
-           ScaffoldMessenger.of(context).showSnackBar(
-             const SnackBar(content: Text('Location verified successfully!'), backgroundColor: Colors.green),
-           );
-         } else {
-           setState(() {
-             _locationSelected = false;
-             _selectedLat = null;
-             _selectedLng = null;
-           });
-           ScaffoldMessenger.of(context).showSnackBar(
-             const SnackBar(content: Text('Location not found. Please check the address.')),
-           );
-         }
-       } else {
-         throw Exception('Geocoding API error: ${response.statusCode}');
-       }
-     } catch (e) {
-       setState(() {
-         _locationSelected = false;
-         _selectedLat = null;
-         _selectedLng = null;
-       });
-       ScaffoldMessenger.of(context).showSnackBar(
-         SnackBar(content: Text('Error verifying location: $e')),
-       );
-      } finally {
-        setState(() {
-          _isVerifying = false;
-        });
+  Future<List<Map<String, dynamic>>> _searchLocation(String query) async {
+    if (query.length < 3) return [];
+    try {
+      final url = Uri.parse(
+          'https://nominatim.openstreetmap.org/search?q=${Uri.encodeComponent(query)}&format=json&addressdetails=1&limit=5');
+      final response = await http.get(url, headers: {
+        'User-Agent': 'ChikaApp/1.0',
+      });
+      if (response.statusCode == 200) {
+        final List data = jsonDecode(response.body);
+        return data.map((e) => e as Map<String, dynamic>).toList();
       }
+    } catch (e) {
+      debugPrint('Error fetching location: $e');
     }
+    return [];
+  }
 
   @override
   void dispose() {
@@ -173,6 +163,7 @@ class _LandlordPropertyFormState extends State<LandlordPropertyForm> {
     _priceController.dispose();
     _locationController.dispose();
     _descriptionController.dispose();
+    _streetController.dispose();
     for (final controller in _urlControllers) {
       controller.dispose();
     }
@@ -195,6 +186,7 @@ class _LandlordPropertyFormState extends State<LandlordPropertyForm> {
     setState(() {
       _isSaving = true;
     });
+    ChikaLoadingOverlay.show(context, message: 'Saving your property to CHIKA...');
 
     try {
       final mediaUrls = await _uploadMediaFiles(user.uid);
@@ -210,7 +202,11 @@ class _LandlordPropertyFormState extends State<LandlordPropertyForm> {
       final propertyData = <String, dynamic>{
         'name': _nameController.text.trim(),
         'price': _priceController.text.trim(),
-        'location': _locationController.text.trim(),
+        'location': '${_streetController.text.trim()}, $_selectedCity, $_selectedState, $_selectedCountry',
+        'country': _selectedCountry,
+        'state': _selectedState,
+        'city': _selectedCity,
+        'street': _streetController.text.trim(),
         'description': _descriptionController.text.trim(),
         'amenities': _selectedAmenities,
         'mediaUrls': mediaUrls,
@@ -248,9 +244,11 @@ class _LandlordPropertyFormState extends State<LandlordPropertyForm> {
           ),
         ),
       );
+      if (mounted) ChikaLoadingOverlay.hide(context);
       Navigator.pop(context, true);
     } catch (e) {
       if (mounted) {
+        ChikaLoadingOverlay.hide(context);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Failed to save property: $e')),
         );
@@ -445,328 +443,455 @@ class _LandlordPropertyFormState extends State<LandlordPropertyForm> {
       ),
       backgroundColor: Colors.grey[50],
       body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
-        child: Form(
-          key: _formKey,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                isEditing ? 'Edit your listing' : 'Post a new listing',
-                style: GoogleFonts.inter(
-                  fontSize: 24,
-                  fontWeight: FontWeight.bold,
-                  color: const Color(0xFF0052CC),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                isEditing
-                    ? 'Update your property details.'
-                    : 'Enter the details for your new property and save it to Firestore.',
-                style: GoogleFonts.poppins(color: Colors.grey[700]),
-              ),
-              const SizedBox(height: 24),
-              _buildField(
-                controller: _nameController,
-                label: 'Property Name',
-                hintText: 'Enter Property Name',
-                validator: (value) {
-                  if (value == null || value.trim().isEmpty) {
-                    return 'Please enter a property name';
-                  }
-                  return null;
-                },
-                icon: Icons.home_outlined,
-              ),
-              const SizedBox(height: 16),
-              _buildField(
-                controller: _priceController,
-                label: 'Price',
-                hintText: 'Enter Price',
-                keyboardType: TextInputType.number,
-                validator: (value) {
-                  if (value == null || value.trim().isEmpty) {
-                    return 'Please enter a price';
-                  }
-                  return null;
-                },
-                icon: Icons.attach_money,
-              ),
-               const SizedBox(height: 16),
-               Column(
-                 crossAxisAlignment: CrossAxisAlignment.start,
-                 children: [
-                    TextFormField(
-                      controller: _locationController,
-                      validator: (value) {
-                        if (value == null || value.trim().isEmpty) {
-                          return 'Please enter a location';
-                        }
-                        return null;
-                      },
-                      decoration: InputDecoration(
-                        labelText: 'Location',
-                        hintText: 'Enter address (e.g., 123 Oron Road, Uyo)',
-                       prefixIcon: const Icon(Icons.location_on_outlined, color: Color(0xFF0052CC)),
-                       fillColor: Colors.white,
-                       filled: true,
-                       border: OutlineInputBorder(
-                         borderRadius: BorderRadius.circular(14),
-                         borderSide: BorderSide(color: Colors.grey.shade300),
-                       ),
-                       enabledBorder: OutlineInputBorder(
-                         borderRadius: BorderRadius.circular(14),
-                         borderSide: BorderSide(color: Colors.grey.shade300),
-                       ),
-                       focusedBorder: OutlineInputBorder(
-                         borderRadius: BorderRadius.circular(14),
-                         borderSide: const BorderSide(color: Color(0xFF0052CC)),
-                       ),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+        child: Center(
+          child: Container(
+            constraints: const BoxConstraints(maxWidth: 800),
+            child: Form(
+              key: _formKey,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    isEditing ? 'Edit your listing' : 'Post a new listing',
+                    style: GoogleFonts.inter(
+                      fontSize: 24,
+                      fontWeight: FontWeight.bold,
+                      color: const Color(0xFF0052CC),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    isEditing
+                        ? 'Update your property details.'
+                        : 'Enter the details for your new property and save it to Firestore.',
+                    style: GoogleFonts.poppins(color: Colors.grey[700]),
+                  ),
+                  const SizedBox(height: 24),
+                  _buildField(
+                    controller: _nameController,
+                    label: 'Property Name',
+                    hintText: 'Enter Property Name',
+                    validator: (value) {
+                      if (value == null || value.trim().isEmpty) {
+                        return 'Please enter a property name';
+                      }
+                      return null;
+                    },
+                    icon: Icons.home_outlined,
+                  ),
+                  const SizedBox(height: 16),
+                  _buildField(
+                    controller: _priceController,
+                    label: 'Price',
+                    hintText: 'Enter Price',
+                    keyboardType: TextInputType.number,
+                    validator: (value) {
+                      if (value == null || value.trim().isEmpty) {
+                        return 'Please enter a price';
+                      }
+                      return null;
+                    },
+                    icon: Icons.attach_money,
+                  ),
+                   const SizedBox(height: 16),
+                   const SizedBox(height: 16),
+                   // SYSTEMATIC LOCATION PICKER
+                   Container(
+                     padding: const EdgeInsets.all(16),
+                     decoration: BoxDecoration(
+                       color: Colors.white,
+                       borderRadius: BorderRadius.circular(14),
+                       border: Border.all(color: Colors.grey.shade300),
+                     ),
+                     child: Column(
+                       crossAxisAlignment: CrossAxisAlignment.start,
+                       children: [
+                         Row(
+                           children: [
+                             const Icon(Icons.location_on, color: Color(0xFF0052CC), size: 20),
+                             const SizedBox(width: 8),
+                             Text(
+                               'Systematic Location',
+                               style: GoogleFonts.inter(
+                                 fontSize: 16,
+                                 fontWeight: FontWeight.w600,
+                                 color: const Color(0xFF0052CC),
+                               ),
+                             ),
+                           ],
+                         ),
+                         const SizedBox(height: 16),
+                         
+                         // Country (Defaulted to Nigeria)
+                         DropdownButtonFormField<String>(
+                           value: _selectedCountry,
+                           decoration: _buildDropdownDecoration('Country'),
+                           items: ['Nigeria', 'Ghana', 'Kenya', 'UK', 'USA'].map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(),
+                           onChanged: (val) => setState(() => _selectedCountry = val!),
+                         ),
+                         const SizedBox(height: 12),
+
+                         // State Dropdown
+                         DropdownButtonFormField<String>(
+                           value: _selectedState,
+                           decoration: _buildDropdownDecoration('State'),
+                           items: _nigerianStates.map((s) => DropdownMenuItem(value: s, child: Text(s))).toList(),
+                           onChanged: (val) {
+                             setState(() {
+                               _selectedState = val;
+                               _selectedCity = null; // Reset city when state changes
+                             });
+                           },
+                           validator: (val) => val == null ? 'Please select a state' : null,
+                         ),
+                         const SizedBox(height: 12),
+
+                         // City Dropdown (Filtered by State)
+                         DropdownButtonFormField<String>(
+                           value: _selectedCity,
+                           decoration: _buildDropdownDecoration('City/LGA'),
+                           items: (_stateCities[_selectedState] ?? ['Uyo', 'Lagos', 'Abuja', 'Port Harcourt', 'Enugu', 'Benin City', 'Kano', 'Ibadan', 'Abeokuta', 'Calabar', 'Warri', 'Asaba', 'Jos', 'Kaduna', 'Other'])
+                               .map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(),
+                           onChanged: (val) => setState(() => _selectedCity = val),
+                           validator: (val) => val == null ? 'Please select a city' : null,
+                         ),
+                         const SizedBox(height: 12),
+
+                         // Street Name
+                         TextFormField(
+                           controller: _streetController,
+                           decoration: _buildDropdownDecoration('Street Name & House No.').copyWith(
+                             hintText: 'e.g. No 82 Uyo Village Road',
+                           ),
+                           validator: (val) => (val == null || val.trim().isEmpty) ? 'Please enter street name' : null,
+                           onChanged: (val) {
+                             // Automatically trigger geocoding when street is typed
+                             _debounceGeocoding();
+                           },
+                         ),
+
+                         if (_isVerifying) ...[
+                           const SizedBox(height: 12),
+                           const Center(child: LinearProgressIndicator()),
+                           const SizedBox(height: 4),
+                           Center(child: Text('Verifying location for maps...', style: GoogleFonts.poppins(fontSize: 12, color: Colors.grey))),
+                         ],
+
+                         if (_locationSelected && _selectedLat != null && _selectedLng != null) ...[
+                           const SizedBox(height: 16),
+                           Text(
+                             'Map Preview (Confirmed)',
+                             style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w600, color: Colors.green),
+                           ),
+                           const SizedBox(height: 8),
+                           Container(
+                             height: 180,
+                             decoration: BoxDecoration(
+                               borderRadius: BorderRadius.circular(14),
+                               border: Border.all(color: Colors.green.shade200),
+                             ),
+                             child: ClipRRect(
+                               borderRadius: BorderRadius.circular(14),
+                               child: FlutterMap(
+                                 key: ValueKey('$_selectedLat-$_selectedLng'),
+                                 options: MapOptions(
+                                   initialCenter: LatLng(_selectedLat!, _selectedLng!),
+                                   initialZoom: 15.0,
+                                 ),
+                                 children: [
+                                   TileLayer(
+                                     urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                                     userAgentPackageName: 'com.chika.app',
+                                   ),
+                                   MarkerLayer(
+                                     markers: [
+                                       Marker(
+                                         point: LatLng(_selectedLat!, _selectedLng!),
+                                         width: 40,
+                                         height: 40,
+                                         child: const Icon(Icons.location_pin, color: Colors.red, size: 40),
+                                       ),
+                                     ],
+                                   ),
+                                 ],
+                               ),
+                             ),
+                           ),
+                         ],
+                       ],
                      ),
                    ),
-                   const SizedBox(height: 8),
-                   Row(
-                     children: [
-                        ElevatedButton.icon(
-                          onPressed: _isVerifying ? null : _verifyLocation,
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF0052CC),
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                          ),
-                           icon: _isVerifying
-                                 ? const SizedBox(
-                                     width: 14,
-                                     height: 14,
-                                     child: CircularProgressIndicator(
-                                       strokeWidth: 2,
-                                       valueColor: AlwaysStoppedAnimation<Color?>(Colors.white),
-                                     ),
-                                   )
-                                : const Icon(Icons.check_circle, size: 16),
-                         label: Text(
-                           _isVerifying ? 'Verifying...' : 'Verify Location',
-                           style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600),
-                         ),
-                       ),
-                       const SizedBox(width: 12),
-                       if (_locationSelected)
-                         const Icon(Icons.check_circle, color: Colors.green, size: 20)
-                       else
-                         Text(
-                           'Coordinates required before posting',
-                           style: GoogleFonts.poppins(fontSize: 11, color: Colors.grey[600]),
-                         ),
-                     ],
-                   ),
-                 ],
-               ),
-              const SizedBox(height: 16),
-              Text(
-                'External URLs',
-                style: GoogleFonts.inter(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 8),
-              ..._urlControllers.asMap().entries.map((entry) {
-                final index = entry.key;
-                final controller = entry.value;
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: TextFormField(
-                          controller: controller,
-                          decoration: InputDecoration(
-                            hintText: 'Enter Image/Video URL (e.g., https://example.com/photo.jpg)',
-                            fillColor: Colors.white,
-                            filled: true,
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(14),
-                              borderSide: BorderSide(color: Colors.grey.shade300),
-                            ),
-                            enabledBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(14),
-                              borderSide: BorderSide(color: Colors.grey.shade300),
-                            ),
-                            focusedBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(14),
-                              borderSide: const BorderSide(color: Color(0xFF0052CC)),
+                  const SizedBox(height: 16),
+                  Text(
+                    'External URLs',
+                    style: GoogleFonts.inter(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  ..._urlControllers.asMap().entries.map((entry) {
+                    final index = entry.key;
+                    final controller = entry.value;
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: TextFormField(
+                              controller: controller,
+                              decoration: InputDecoration(
+                                hintText: 'Enter Image/Video URL (e.g., https://example.com/photo.jpg)',
+                                fillColor: Colors.white,
+                                filled: true,
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                  borderSide: BorderSide(color: Colors.grey.shade300),
+                                ),
+                                enabledBorder: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                  borderSide: BorderSide(color: Colors.grey.shade300),
+                                ),
+                                focusedBorder: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                  borderSide: const BorderSide(color: Color(0xFF0052CC)),
+                                ),
+                              ),
+                              validator: (value) {
+                                if (value != null && value.trim().isNotEmpty) {
+                                  if (!value.trim().startsWith('http')) {
+                                    return 'Please enter a valid URL';
+                                  }
+                                }
+                                return null;
+                              },
                             ),
                           ),
-                          validator: (value) {
-                            if (value != null && value.trim().isNotEmpty) {
-                              if (!value.trim().startsWith('http')) {
-                                return 'Please enter a valid URL';
-                              }
+                          if (_urlControllers.length > 1)
+                            IconButton(
+                              icon: const Icon(Icons.remove_circle, color: Colors.red),
+                              onPressed: () => _removeUrlController(index),
+                            ),
+                        ],
+                      ),
+                    );
+                  }),
+                  TextButton.icon(
+                    onPressed: _addUrlController,
+                    icon: const Icon(Icons.add, color: Color(0xFF0052CC)),
+                    label: Text(
+                      'Add URL',
+                      style: GoogleFonts.inter(color: const Color(0xFF0052CC)),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    'Description',
+                    style: GoogleFonts.inter(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextFormField(
+                    controller: _descriptionController,
+                    maxLines: 5,
+                    maxLength: 1000,
+                    decoration: InputDecoration(
+                      hintText: 'Describe your property in detail...',
+                      fillColor: Colors.white,
+                      filled: true,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide(color: Colors.grey.shade300),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide(color: Colors.grey.shade300),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: const BorderSide(color: Color(0xFF0052CC)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  Text(
+                    'Amenities',
+                    style: GoogleFonts.inter(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: _amenityOptions.map((amenity) {
+                      final isSelected = _selectedAmenities.contains(amenity);
+                      return FilterChip(
+                        label: Text(amenity),
+                        selected: isSelected,
+                        onSelected: (selected) {
+                          setState(() {
+                            if (selected) {
+                              _selectedAmenities.add(amenity);
+                            } else {
+                              _selectedAmenities.remove(amenity);
                             }
-                            return null;
-                          },
+                          });
+                        },
+                        backgroundColor: Colors.white,
+                        selectedColor: const Color(0xFFEFF6FF),
+                        checkmarkColor: const Color(0xFF0052CC),
+                        labelStyle: TextStyle(
+                          color: isSelected ? const Color(0xFF0052CC) : Colors.grey[700],
+                          fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
+                        ),
+                        side: BorderSide(
+                          color: isSelected ? const Color(0xFF0052CC) : Colors.grey.shade300,
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 24),
+                  Text(
+                    'Property Media',
+                    style: GoogleFonts.inter(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      GestureDetector(
+                        onTap: _pickMedia,
+                        child: Container(
+                          width: 56,
+                          height: 56,
+                          decoration: const BoxDecoration(
+                            color: Color(0xFF0052CC),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(Icons.add, color: Colors.white, size: 28),
                         ),
                       ),
-                      if (_urlControllers.length > 1)
-                        IconButton(
-                          icon: const Icon(Icons.remove_circle, color: Colors.red),
-                          onPressed: () => _removeUrlController(index),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          'Tap + to select photos and videos for this listing.',
+                          style: GoogleFonts.poppins(color: Colors.grey[700]),
                         ),
+                      ),
                     ],
                   ),
-                );
-              }),
-              TextButton.icon(
-                onPressed: _addUrlController,
-                icon: const Icon(Icons.add, color: Color(0xFF0052CC)),
-                label: Text(
-                  'Add URL',
-                  style: GoogleFonts.inter(color: const Color(0xFF0052CC)),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Text(
-                'Description',
-                style: GoogleFonts.inter(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 8),
-              TextFormField(
-                controller: _descriptionController,
-                maxLines: 5,
-                maxLength: 1000,
-                decoration: InputDecoration(
-                  hintText: 'Describe your property in detail...',
-                  fillColor: Colors.white,
-                  filled: true,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide(color: Colors.grey.shade300),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide(color: Colors.grey.shade300),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: const BorderSide(color: Color(0xFF0052CC)),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 24),
-              Text(
-                'Amenities',
-                style: GoogleFonts.inter(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: _amenityOptions.map((amenity) {
-                  final isSelected = _selectedAmenities.contains(amenity);
-                  return FilterChip(
-                    label: Text(amenity),
-                    selected: isSelected,
-                    onSelected: (selected) {
-                      setState(() {
-                        if (selected) {
-                          _selectedAmenities.add(amenity);
-                        } else {
-                          _selectedAmenities.remove(amenity);
-                        }
-                      });
-                    },
-                    backgroundColor: Colors.white,
-                    selectedColor: const Color(0xFFEFF6FF),
-                    checkmarkColor: const Color(0xFF0052CC),
-                    labelStyle: TextStyle(
-                      color: isSelected ? const Color(0xFF0052CC) : Colors.grey[700],
-                      fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
-                    ),
-                    side: BorderSide(
-                      color: isSelected ? const Color(0xFF0052CC) : Colors.grey.shade300,
-                    ),
-                  );
-                }).toList(),
-              ),
-              const SizedBox(height: 24),
-              Text(
-                'Property Media',
-                style: GoogleFonts.inter(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  GestureDetector(
-                    onTap: _pickMedia,
-                    child: Container(
-                      width: 56,
-                      height: 56,
-                      decoration: const BoxDecoration(
-                        color: Color(0xFF0052CC),
-                        shape: BoxShape.circle,
+                  const SizedBox(height: 16),
+                  _buildMediaPreview(),
+                  if (_selectedMedia.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton(
+                        onPressed: _pickMedia,
+                        child: Text(
+                          'Add More',
+                          style: GoogleFonts.inter(color: const Color(0xFF0052CC)),
+                        ),
                       ),
-                      child: const Icon(Icons.add, color: Colors.white, size: 28),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
+                  ],
+                  const SizedBox(height: 24),
+                  ElevatedButton(
+                    onPressed: _isSaving || _isUploadingMedia ? null : _saveProperty,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF0052CC),
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                    ),
                     child: Text(
-                      'Tap + to select photos and videos for this listing.',
-                      style: GoogleFonts.poppins(color: Colors.grey[700]),
+                      _isSaving || _isUploadingMedia
+                          ? 'Saving...'
+                          : (isEditing ? 'Update Property' : 'Save Property'),
+                      style: GoogleFonts.inter(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white,
+                      ),
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 16),
-              _buildMediaPreview(),
-              if (_selectedMedia.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton(
-                    onPressed: _pickMedia,
-                    child: Text(
-                      'Add More',
-                      style: GoogleFonts.inter(color: const Color(0xFF0052CC)),
-                    ),
-                  ),
-                ),
-              ],
-              const SizedBox(height: 24),
-              ElevatedButton(
-                onPressed: _isSaving || _isUploadingMedia ? null : _saveProperty,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF0052CC),
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                ),
-                child: Text(
-                  _isSaving || _isUploadingMedia
-                      ? 'Saving...'
-                      : (isEditing ? 'Update Property' : 'Save Property'),
-                  style: GoogleFonts.inter(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                    color: Colors.white,
-                  ),
-                ),
-              ),
-            ],
+            ),
           ),
         ),
       ),
     );
+  }
+
+  InputDecoration _buildDropdownDecoration(String label) {
+    return InputDecoration(
+      labelText: label,
+      fillColor: Colors.grey[50],
+      filled: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: Colors.grey.shade300),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: Colors.grey.shade300),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: Color(0xFF0052CC), width: 1.5),
+      ),
+    );
+  }
+
+  // DEBOUNCED GEOCODING
+  Timer? _debounce;
+  void _debounceGeocoding() {
+    if (_debounce?.isActive ?? false) _debounce!.cancel();
+    _debounce = Timer(const Duration(milliseconds: 1500), () {
+      if (_selectedState != null && _selectedCity != null && _streetController.text.isNotEmpty) {
+        _verifyLocationAutomatically();
+      }
+    });
+  }
+
+  Future<void> _verifyLocationAutomatically() async {
+    setState(() {
+      _isVerifying = true;
+      _locationSelected = false;
+    });
+
+    final fullAddress = '${_streetController.text.trim()}, $_selectedCity, $_selectedState, $_selectedCountry';
+    
+    try {
+      final url = Uri.parse(
+          'https://nominatim.openstreetmap.org/search?q=${Uri.encodeComponent(fullAddress)}&format=json&limit=1');
+      final response = await http.get(url, headers: {
+        'User-Agent': 'ChikaApp/1.0',
+      });
+
+      if (response.statusCode == 200) {
+        final List data = jsonDecode(response.body);
+        if (data.isNotEmpty) {
+          setState(() {
+            _selectedLat = double.tryParse(data[0]['lat'].toString());
+            _selectedLng = double.tryParse(data[0]['lon'].toString());
+            _locationSelected = true;
+          });
+        }
+      }
+    } catch (e) {
+      debugPrint('Auto-geocoding error: $e');
+    } finally {
+      setState(() => _isVerifying = false);
+    }
   }
 
   Widget _buildField({

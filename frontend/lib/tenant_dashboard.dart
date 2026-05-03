@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
@@ -10,6 +11,18 @@ import 'tenant_inbox_page.dart';
 import 'property_details_page.dart';
 import 'landlord_profile_page.dart';
 import 'search_page.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'full_screen_map_page.dart';
+import 'utils/geocoding_helper.dart';
+import 'utils/location_helper.dart';
+import 'chat_page.dart';
+import 'admin/migration_page.dart';
+import 'login_view.dart';
+import 'widgets/chika_loading.dart';
+import 'services/offline_service.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'widgets/connectivity_banner.dart';
 
 class TenantDashboard extends StatefulWidget {
   final String? initialSearchQuery;
@@ -20,13 +33,17 @@ class TenantDashboard extends StatefulWidget {
   State<TenantDashboard> createState() => _TenantDashboardState();
 }
 
-class _TenantDashboardState extends State<TenantDashboard> {
+class _TenantDashboardState extends State<TenantDashboard> with TickerProviderStateMixin {
+  static _TenantDashboardState? instance;
+
   // State Variables
   bool _isNearbyMode = false;
   String? _userName;
   bool _showTabs = false;
   String _activeTab = 'All';
   int _selectedIndex = 0;
+  late AnimationController _glowController;
+  late AnimationController _shakeController;
 
   // Controllers & Data
   final TextEditingController _searchController = TextEditingController();
@@ -34,12 +51,19 @@ class _TenantDashboardState extends State<TenantDashboard> {
   final List<String> _tabs = ['All', 'Houses', 'Location', 'Landlords'];
   Position? _currentPosition;
   bool _isLoadingLocation = false;
+  double? _minPrice;
+  double? _maxPrice;
   List<QueryDocumentSnapshot<Map<String, dynamic>>> _usersCache = [];
   List<QueryDocumentSnapshot<Map<String, dynamic>>> _landlordCache = [];
+  StreamSubscription<QuerySnapshot>? _usersSubscription;
+  bool _isOffline = false;
+  StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
+  List<Map<String, dynamic>> _cachedProperties = [];
 
   @override
   void initState() {
     super.initState();
+    instance = this;
     _searchController.addListener(() {
       setState(() {
         _showTabs = _searchController.text.trim().isNotEmpty;
@@ -49,8 +73,21 @@ class _TenantDashboardState extends State<TenantDashboard> {
     if (widget.initialSearchQuery != null && widget.initialSearchQuery!.isNotEmpty) {
       _searchController.text = widget.initialSearchQuery!;
     }
-    _loadUsers();
+    _listenToUsers();
     _loadCurrentUser();
+
+    _glowController = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 2),
+    )..repeat(reverse: true);
+
+    _shakeController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 500),
+    );
+
+    _initConnectivity();
+    _loadCache();
   }
 
   Future<void> _loadCurrentUser() async {
@@ -69,26 +106,92 @@ class _TenantDashboardState extends State<TenantDashboard> {
     }
   }
 
-  Future<void> _loadUsers() async {
-    try {
-      final users = await FirebaseFirestore.instance.collection('users').get();
-      setState(() {
-        _usersCache = users.docs;
-        _landlordCache = users.docs.where((u) => (u.data()['role'] as String?) == 'landlord').toList();
-      });
-    } catch (e) {
-      print('Error loading users: $e');
+  Future<void> _initConnectivity() async {
+    final connectivity = Connectivity();
+    final result = await connectivity.checkConnectivity();
+    _updateConnectionStatus(result);
+    _connectivitySubscription = connectivity.onConnectivityChanged.listen(_updateConnectionStatus);
+  }
+
+  void _updateConnectionStatus(List<ConnectivityResult> results) {
+    setState(() {
+      _isOffline = results.contains(ConnectivityResult.none);
+    });
+    if (!_isOffline) {
+      debugPrint('Back Online: Refreshing data...');
     }
+  }
+
+  void _loadCache() {
+    setState(() {
+      _cachedProperties = OfflineService.getCachedProperties();
+    });
+  }
+
+  Future<void> _handleRefresh() async {
+    // Reload user data
+    await _loadCurrentUser();
+    
+    // Check connectivity again
+    final connectivity = Connectivity();
+    final result = await connectivity.checkConnectivity();
+    _updateConnectionStatus(result);
+
+    // Reload nearby locations if active
+    if (_isNearbyMode) {
+      await _enableNearbyMode();
+    }
+
+    // Add a slight delay for better UX
+    await Future.delayed(const Duration(milliseconds: 800));
+  }
+
+
+  void _listenToUsers() {
+    _usersSubscription = FirebaseFirestore.instance.collection('users').snapshots().listen(
+      (snapshot) {
+        setState(() {
+          _usersCache = snapshot.docs;
+          _landlordCache = snapshot.docs.where((u) {
+            final role = u.data()['role'] as String?;
+            return role?.toLowerCase() == 'landlord';
+          }).toList();
+        });
+      },
+      onError: (e) {
+        print('Error listening to users: $e');
+      },
+    );
   }
 
   @override
   void dispose() {
+    if (instance == this) instance = null;
+    _usersSubscription?.cancel();
     _searchController.dispose();
     _searchFocusNode.dispose();
+    _glowController.dispose();
+    _shakeController.dispose();
+    _connectivitySubscription?.cancel();
     super.dispose();
   }
 
+  void _triggerGuestRestriction() {
+    _shakeController.forward(from: 0.0);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Please Sign In to CHIKA to access this feature'),
+        behavior: SnackBarBehavior.floating,
+        duration: Duration(seconds: 2),
+      ),
+    );
+  }
+
   void _onItemTapped(int index) {
+    if (FirebaseAuth.instance.currentUser == null && (index == 2 || index == 3 || index == 4)) {
+      _triggerGuestRestriction();
+      return;
+    }
     setState(() {
       _selectedIndex = index;
     });
@@ -192,6 +295,137 @@ class _TenantDashboardState extends State<TenantDashboard> {
         );
       }
     }
+  }
+
+  void _showPriceFilterBottomSheet() {
+    final TextEditingController minController = TextEditingController(text: _minPrice?.toInt().toString() ?? '');
+    final TextEditingController maxController = TextEditingController(text: _maxPrice?.toInt().toString() ?? '');
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (context) {
+        return Padding(
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.of(context).viewInsets.bottom,
+            left: 24,
+            right: 24,
+            top: 24,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'Filter by Price',
+                    style: GoogleFonts.inter(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: minController,
+                      keyboardType: TextInputType.number,
+                      decoration: InputDecoration(
+                        labelText: 'Min Price',
+                        prefixText: '₦ ',
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: const BorderSide(color: Color(0xFF0052CC), width: 2),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: TextField(
+                      controller: maxController,
+                      keyboardType: TextInputType.number,
+                      decoration: InputDecoration(
+                        labelText: 'Max Price',
+                        prefixText: '₦ ',
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: const BorderSide(color: Color(0xFF0052CC), width: 2),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 24),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () {
+                        setState(() {
+                          _minPrice = null;
+                          _maxPrice = null;
+                        });
+                        Navigator.pop(context);
+                      },
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        side: BorderSide(color: Colors.grey[300]!),
+                      ),
+                      child: Text(
+                        'Clear',
+                        style: GoogleFonts.inter(
+                          fontWeight: FontWeight.w600,
+                          color: Colors.black87,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: ElevatedButton(
+                      onPressed: () {
+                        setState(() {
+                          _minPrice = double.tryParse(minController.text);
+                          _maxPrice = double.tryParse(maxController.text);
+                        });
+                        Navigator.pop(context);
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF0052CC),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                        elevation: 0,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                      child: Text(
+                        'Apply',
+                        style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 24),
+            ],
+          ),
+        );
+      },
+    );
   }
 
   Widget _buildLandlordGrid() {
@@ -326,23 +560,9 @@ class _TenantDashboardState extends State<TenantDashboard> {
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return SliverToBoxAdapter(
-            child: Center(
-              child: Padding(
-                padding: const EdgeInsets.only(top: 60),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const CircularProgressIndicator(
-                      valueColor: AlwaysStoppedAnimation<Color>(Color(0xFF0052CC)),
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      'Loading properties...',
-                      style: GoogleFonts.poppins(color: Colors.grey[600]),
-                    ),
-                  ],
-                ),
-              ),
+            child: Padding(
+              padding: const EdgeInsets.only(top: 80),
+              child: ChikaLoading(message: 'Fetching top properties...'),
             ),
           );
         }
@@ -379,12 +599,28 @@ class _TenantDashboardState extends State<TenantDashboard> {
         }
 
         final properties = snapshot.data?.docs ?? [];
+        
+        // Update cache when new data arrives
+        if (properties.isNotEmpty) {
+          OfflineService.cacheProperties(properties);
+        }
 
-        // Apply nearby filter if enabled
-        List<QueryDocumentSnapshot<Map<String, dynamic>>> filteredProperties = properties;
+        List<Map<String, dynamic>> displayData = [];
+        if (snapshot.connectionState == ConnectionState.waiting && _cachedProperties.isNotEmpty) {
+           displayData = _cachedProperties;
+        } else if (properties.isNotEmpty) {
+           displayData = properties.map((doc) {
+             final data = doc.data();
+             data['id'] = doc.id;
+             return data;
+           }).toList();
+        } else if (_isOffline && _cachedProperties.isNotEmpty) {
+           displayData = _cachedProperties;
+        }
+
+        // Apply nearby filter
         if (_isNearbyMode && _currentPosition != null) {
-          filteredProperties = properties.where((doc) {
-            final data = doc.data();
+          displayData = displayData.where((data) {
             final lat = data['latitude'] as double?;
             final lng = data['longitude'] as double?;
             if (lat == null || lng == null) return false;
@@ -394,78 +630,64 @@ class _TenantDashboardState extends State<TenantDashboard> {
               lat,
               lng,
             );
-            return distance <= 20000; // 20km radius
+            return distance <= 20000;
           }).toList();
         }
 
         // Apply search & tab filter
         final query = _searchController.text.trim().toLowerCase();
         if (query.isNotEmpty) {
-          if (_activeTab == 'Houses') {
-            filteredProperties = filteredProperties.where((doc) {
-              final name = (doc.data()['name'] as String?)?.toLowerCase() ?? '';
-              return name.contains(query);
-            }).toList();
-          } else if (_activeTab == 'Location') {
-            filteredProperties = filteredProperties.where((doc) {
-              final location = (doc.data()['location'] as String?)?.toLowerCase() ?? '';
-              return location.contains(query);
-            }).toList();
-          } else if (_activeTab == 'Landlords') {
-            final matchingIds = _usersCache
-                .where((u) => (u.data()['name'] as String?)?.toLowerCase()?.contains(query) ?? false)
-                .map((u) => u.id)
-                .toSet();
-            filteredProperties = filteredProperties.where((doc) {
-              final ownerId = doc.data()['ownerUid'] as String?;
-              return ownerId != null && matchingIds.contains(ownerId);
-            }).toList();
-          } else { // All
-            filteredProperties = filteredProperties.where((doc) {
-              final data = doc.data();
-              final name = (data['name'] as String?)?.toLowerCase() ?? '';
-              final location = (data['location'] as String?)?.toLowerCase() ?? '';
-              return name.contains(query) || location.contains(query);
-            }).toList();
-          }
+          displayData = displayData.where((data) {
+            final name = (data['name'] as String?)?.toLowerCase() ?? '';
+            final location = (data['location'] as String?)?.toLowerCase() ?? '';
+            return name.contains(query) || location.contains(query);
+          }).toList();
         }
 
-        if (filteredProperties.isEmpty) {
+        if (displayData.isEmpty) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.only(top: 80),
+                child: ChikaLoading(message: 'Fetching top properties...'),
+              ),
+            );
+          }
+          
           String emptyTitle = 'No properties found';
-          String emptySubtitle = 'Try a different search or tab';
-          if (_searchController.text.trim().isNotEmpty) {
-            if (_activeTab == 'Houses') {
-              emptyTitle = 'No houses found';
-              emptySubtitle = 'Try a different property name';
-            } else if (_activeTab == 'Location') {
-              emptyTitle = 'No properties in this location';
-              emptySubtitle = 'Check the address spelling';
-            } else if (_activeTab == 'Landlords') {
-              emptyTitle = 'No landlords found';
-              emptySubtitle = 'Landlord name may be misspelled';
-            } else {
-              emptyTitle = 'No matching properties';
-              emptySubtitle = 'Try a different keyword';
-            }
-          } else {
-            emptySubtitle = 'No listings available yet';
+          String emptySubtitle = 'Try adjusting your search or filters';
+          if (_isNearbyMode) {
+            emptyTitle = 'No properties nearby';
+            emptySubtitle = 'Try searching in other areas';
           }
 
           return SliverToBoxAdapter(
             child: Center(
               child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 60),
+                padding: const EdgeInsets.only(top: 100),
                 child: Column(
-                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.search_off, size: 60, color: Colors.grey[300]),
-                    const SizedBox(height: 16),
+                    Container(
+                      padding: const EdgeInsets.all(20),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        shape: BoxShape.circle,
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withOpacity(0.05),
+                            blurRadius: 20,
+                          ),
+                        ],
+                      ),
+                      child: Icon(Icons.search_off_rounded, size: 64, color: Colors.grey[300]),
+                    ),
+                    const SizedBox(height: 24),
                     Text(
                       emptyTitle,
                       style: GoogleFonts.poppins(
-                        fontSize: 16,
+                        fontSize: 20,
                         fontWeight: FontWeight.w600,
-                        color: Colors.grey[700],
+                        color: Colors.black87,
                       ),
                     ),
                     const SizedBox(height: 8),
@@ -495,18 +717,17 @@ class _TenantDashboardState extends State<TenantDashboard> {
               crossAxisCount: crossAxisCount,
               crossAxisSpacing: 20,
               mainAxisSpacing: 20,
-              childAspectRatio: 0.95, // Shorter card to reduce extra space
+              childAspectRatio: 0.78,
             ),
             delegate: SliverChildBuilderDelegate(
               (context, index) {
-                final propertyDoc = filteredProperties[index];
-                final propertyData = propertyDoc.data();
-                final title = propertyData['name'] as String? ?? 'Untitled Property';
-                final location = propertyData['location'] as String? ?? 'Unknown Location';
-                final price = propertyData['price'] as String? ?? 'Price not available';
-                final description = propertyData['description'] as String?;
-                final mediaUrls = (propertyData['mediaUrls'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? [];
-                final amenitiesData = propertyData['amenities'] as List<dynamic>? ?? [];
+                final data = displayData[index];
+                final title = data['name'] as String? ?? 'Untitled Property';
+                final location = data['location'] as String? ?? 'Unknown Location';
+                final price = data['price'] as String? ?? 'Price not available';
+                final description = data['description'] as String?;
+                final mediaUrls = (data['mediaUrls'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? [];
+                final amenitiesData = data['amenities'] as List<dynamic>? ?? [];
                 final amenities = amenitiesData.map((e) => e.toString()).toList();
 
                 return PropertyCard(
@@ -516,10 +737,15 @@ class _TenantDashboardState extends State<TenantDashboard> {
                   description: description,
                   mediaUrls: mediaUrls,
                   amenities: amenities,
-                  propertyId: propertyDoc.id,
+                  propertyId: data['id'] ?? '',
+                  ownerUid: data['ownerUid'] ?? '',
+                  latitude: data['latitude'] as double?,
+                  longitude: data['longitude'] as double?,
+                  userLatitude: _currentPosition?.latitude,
+                  userLongitude: _currentPosition?.longitude,
                 );
               },
-              childCount: filteredProperties.length,
+              childCount: displayData.length,
             ),
           ),
         );
@@ -529,74 +755,100 @@ class _TenantDashboardState extends State<TenantDashboard> {
 
   @override
   Widget build(BuildContext context) {
-    final currentUser = FirebaseAuth.instance.currentUser;
-    if (currentUser == null) {
-      return const Scaffold(body: Center(child: Text('Not logged in')));
-    }
-
     return Scaffold(
       backgroundColor: const Color(0xFFF5F7FB),
-      body: IndexedStack(
-        index: _selectedIndex,
+      body: Column(
         children: [
-          _buildHomeView(),
-          SearchPage(initialQuery: _searchController.text),
-          const TenantInboxPage(),
-          const BookingsSavedPage(),
-          const TenantProfilePage(),
+          ConnectivityBanner(isOffline: _isOffline),
+          Expanded(
+            child: IndexedStack(
+              index: _selectedIndex,
+              children: [
+                _buildHomeView(),
+                SearchPage(
+                  initialQuery: _searchController.text,
+                  userLatitude: _currentPosition?.latitude,
+                  userLongitude: _currentPosition?.longitude,
+                ),
+                const TenantInboxPage(),
+                const BookingsSavedPage(),
+                const TenantProfilePage(),
+              ],
+            ),
+          ),
         ],
       ),
-      bottomNavigationBar: BottomNavigationBar(
-        currentIndex: _selectedIndex,
-        onTap: _onItemTapped,
-        type: BottomNavigationBarType.fixed,
-        selectedItemColor: const Color(0xFF0052CC),
-        unselectedItemColor: Colors.grey,
-        backgroundColor: Colors.white,
-        elevation: 8,
-        items: const [
-          BottomNavigationBarItem(
-            icon: Icon(Icons.home_filled),
-            label: 'Home',
+      bottomNavigationBar: ShakeWidget(
+        controller: _shakeController,
+        child: SafeArea(
+          child: BottomNavigationBar(
+            currentIndex: _selectedIndex,
+            onTap: _onItemTapped,
+            type: BottomNavigationBarType.fixed,
+            selectedItemColor: const Color(0xFF0052CC),
+            unselectedItemColor: Colors.grey,
+            backgroundColor: Colors.white,
+            elevation: 8,
+            items: const [
+              BottomNavigationBarItem(
+                icon: Icon(Icons.home_filled),
+                label: 'Home',
+              ),
+              BottomNavigationBarItem(
+                icon: Icon(Icons.search),
+                label: 'Search',
+              ),
+              BottomNavigationBarItem(
+                icon: Icon(Icons.message_outlined),
+                label: 'Messages',
+              ),
+              BottomNavigationBarItem(
+                icon: Icon(Icons.calendar_today),
+                label: 'Bookings',
+              ),
+              BottomNavigationBarItem(
+                icon: Icon(Icons.person_outline),
+                label: 'Profile',
+              ),
+            ],
           ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.search),
-            label: 'Search',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.message_outlined),
-            label: 'Messages',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.calendar_today),
-            label: 'Bookings',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.person_outline),
-            label: 'Profile',
-          ),
-        ],
+        ),
       ),
     );
   }
 
   Widget _buildHomeView() {
     return SafeArea(
-      child: CustomScrollView(
-        slivers: [
+      child: RefreshIndicator(
+        onRefresh: _handleRefresh,
+        color: const Color(0xFF0052CC),
+        child: CustomScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
           SliverAppBar(
             pinned: true,
             backgroundColor: Colors.white,
             elevation: 0,
             automaticallyImplyLeading: false,
             title: Text(
-              'Celebrity Housing',
+              'CHIKA',
               style: GoogleFonts.inter(
                 fontSize: 20,
                 fontWeight: FontWeight.bold,
                 color: Colors.black,
               ),
             ),
+            actions: [
+              IconButton(
+                icon: const Icon(Icons.settings_suggest_outlined, color: Colors.grey),
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (context) => const MigrationPage()),
+                  );
+                },
+              ),
+            ],
           ),
           SliverToBoxAdapter(
             child: Padding(
@@ -608,15 +860,26 @@ class _TenantDashboardState extends State<TenantDashboard> {
                   Text(
                     _userName != null && _userName!.isNotEmpty
                         ? '${_getTimeBasedGreeting()}, $_userName${_getGreetingEmoji()}'
-                        : _getTimeBasedGreeting() + _getGreetingEmoji(),
+                        : 'Discover Your Perfect Home ✨',
                     style: GoogleFonts.inter(
                       fontSize: 22,
                       fontWeight: FontWeight.bold,
                       color: Colors.black87,
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                   ),
+                  if (_userName == null) ...[
+                    const SizedBox(height: 8),
+                    _GlowButton(
+                      onPressed: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(builder: (context) => LoginView()),
+                        );
+                      },
+                      label: 'Sign In to CHIKA',
+                      controller: _glowController,
+                    ),
+                  ],
                   const SizedBox(height: 16),
                   // Search Bar
                   Container(
@@ -632,7 +895,13 @@ class _TenantDashboardState extends State<TenantDashboard> {
                         hintText: 'Search houses in Uyo...',
                         hintStyle: GoogleFonts.poppins(color: Colors.grey[500]),
                         prefixIcon: const Icon(Icons.search, color: Colors.grey),
-                        suffixIcon: const Icon(Icons.tune, color: Colors.grey),
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            Icons.tune,
+                            color: (_minPrice != null || _maxPrice != null) ? const Color(0xFF0052CC) : Colors.grey,
+                          ),
+                          onPressed: _showPriceFilterBottomSheet,
+                        ),
                         border: InputBorder.none,
                         contentPadding: const EdgeInsets.symmetric(vertical: 18),
                       ),
@@ -733,7 +1002,8 @@ class _TenantDashboardState extends State<TenantDashboard> {
             _buildPropertyList(),
         ],
       ),
-    );
+    ),
+  );
   }
 }
 
@@ -746,6 +1016,11 @@ class PropertyCard extends StatefulWidget {
   final List<String> mediaUrls;
   final List<String>? amenities;
   final String propertyId;
+  final String ownerUid;
+  final double? latitude;
+  final double? longitude;
+  final double? userLatitude;
+  final double? userLongitude;
 
   const PropertyCard({
     Key? key,
@@ -756,6 +1031,11 @@ class PropertyCard extends StatefulWidget {
     required this.mediaUrls,
     this.amenities,
     required this.propertyId,
+    required this.ownerUid,
+    this.latitude,
+    this.longitude,
+    this.userLatitude,
+    this.userLongitude,
   }) : super(key: key);
 
   @override
@@ -766,6 +1046,91 @@ class _PropertyCardState extends State<PropertyCard> {
   final FirebaseAuth _auth = FirebaseAuth.instance;
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   bool _isSaved = false;
+
+  Future<void> _openChat() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      _TenantDashboardState.instance?._triggerGuestRestriction();
+      return;
+    }
+    
+    // Fetch landlord data
+    final landlordDoc = await FirebaseFirestore.instance.collection('users').doc(widget.ownerUid).get();
+    if (!landlordDoc.exists) return;
+    
+    final landlordData = landlordDoc.data();
+    if (landlordData == null) return;
+    final name = landlordData['name'] ?? 'Landlord';
+    final photo = landlordData['photoUrl'] ?? '';
+    
+    final chatId = user.uid.hashCode <= widget.ownerUid.hashCode 
+      ? '${user.uid}_${widget.ownerUid}' 
+      : '${widget.ownerUid}_${user.uid}';
+
+    if (!mounted) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => ChatPage(
+          chatId: chatId,
+          otherUserId: widget.ownerUid,
+          otherUserName: name,
+          otherUserPhoto: photo,
+          propertyTitle: widget.title,
+          propertyImage: widget.mediaUrls.isNotEmpty ? widget.mediaUrls.first : '',
+        ),
+      ),
+    );
+  }
+
+  void _callLandlord() async {
+    if (FirebaseAuth.instance.currentUser == null) {
+      _TenantDashboardState.instance?._triggerGuestRestriction();
+      return;
+    }
+    final landlordDoc = await _firestore.collection('users').doc(widget.ownerUid).get();
+    if (!landlordDoc.exists) return;
+    
+    final phone = landlordDoc.data()?['phone']?.toString();
+    if (phone == null || phone.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Landlord phone not available')),
+        );
+      }
+      return;
+    }
+
+    final Uri phoneUri = Uri(scheme: 'tel', path: phone.replaceAll(RegExp(r'[^\d+]'), ''));
+    if (await canLaunchUrl(phoneUri)) {
+      await launchUrl(phoneUri);
+    }
+  }
+
+  void _openWhatsApp() async {
+    if (FirebaseAuth.instance.currentUser == null) {
+      _TenantDashboardState.instance?._triggerGuestRestriction();
+      return;
+    }
+    final landlordDoc = await _firestore.collection('users').doc(widget.ownerUid).get();
+    if (!landlordDoc.exists) return;
+    
+    final phone = landlordDoc.data()?['phone']?.toString();
+    if (phone == null || phone.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Landlord WhatsApp not available')),
+        );
+      }
+      return;
+    }
+
+    final cleanPhone = phone.replaceAll(RegExp(r'[^\d+]'), '');
+    final Uri whatsappUri = Uri.parse('https://wa.me/$cleanPhone');
+    if (await canLaunchUrl(whatsappUri)) {
+      await launchUrl(whatsappUri, mode: LaunchMode.externalApplication);
+    }
+  }
 
   @override
   void initState() {
@@ -855,10 +1220,12 @@ class _PropertyCardState extends State<PropertyCard> {
         ),
       );
     } else {
-      return Image.network(
-        url,
+      return CachedNetworkImage(
+        imageUrl: url,
         fit: BoxFit.cover,
-        errorBuilder: (context, error, stackTrace) => Container(
+        maxWidthDiskCache: 600,
+        placeholder: (context, url) => Container(color: Colors.grey[200]),
+        errorWidget: (context, url, error) => Container(
           color: Colors.grey[300],
           child: Center(
             child: Icon(
@@ -987,6 +1354,8 @@ class _PropertyCardState extends State<PropertyCard> {
               description: widget.description,
               amenities: widget.amenities,
               propertyId: widget.propertyId,
+              userLatitude: widget.userLatitude,
+              userLongitude: widget.userLongitude,
             ),
           ),
         );
@@ -1036,7 +1405,7 @@ class _PropertyCardState extends State<PropertyCard> {
               ],
             ),
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -1051,24 +1420,109 @@ class _PropertyCardState extends State<PropertyCard> {
                     overflow: TextOverflow.ellipsis,
                   ),
                   const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      const Icon(Icons.location_on_outlined, size: 16, color: Colors.grey),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          widget.location,
-                          style: GoogleFonts.poppins(
-                            fontSize: 14,
-                            color: Colors.grey[600],
+                  InkWell(
+                    onTap: () async {
+                      if (widget.latitude != null && widget.longitude != null) {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (context) => FullScreenMapPage(
+                              latitude: widget.latitude!,
+                              longitude: widget.longitude!,
+                              propertyTitle: widget.title,
+                              locationAddress: widget.location,
+                            ),
                           ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
+                        );
+                      } else {
+                        // Fallback: Try geocoding the address string
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Locating on map...'), duration: Duration(seconds: 1)),
+                        );
+                        
+                        final coords = await GeocodingHelper.getCoordinatesFromAddress(
+                          widget.location,
+                          userLat: widget.userLatitude,
+                          userLon: widget.userLongitude,
+                        );
+                        
+                        if (!context.mounted) return;
+                        
+                        if (coords != null) {
+                          // Self-healing: Save coordinates to Firestore for future users
+                          FirebaseFirestore.instance
+                              .collection('properties')
+                              .doc(widget.propertyId)
+                              .update({
+                            'latitude': coords['latitude'],
+                            'longitude': coords['longitude'],
+                          }).catchError((e) => debugPrint('Error saving coords: $e'));
+
+                          if (!context.mounted) return;
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (context) => FullScreenMapPage(
+                                latitude: coords['latitude']!,
+                                longitude: coords['longitude']!,
+                                propertyTitle: widget.title,
+                                locationAddress: widget.location,
+                              ),
+                            ),
+                          );
+                        } else {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Could not find this location on the map')),
+                          );
+                        }
+                      }
+                    },
+                    borderRadius: BorderRadius.circular(8),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.location_on_outlined, size: 16, color: Color(0xFF0052CC)),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              LocationHelper.getCleanAddress(widget.location),
+                              style: GoogleFonts.poppins(
+                                fontSize: 14,
+                                color: const Color(0xFF0052CC),
+                                fontWeight: FontWeight.w600,
+                                decoration: TextDecoration.underline,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
                   const SizedBox(height: 8),
+                  if (widget.amenities != null && widget.amenities!.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: widget.amenities!
+                            .take(3)
+                            .map((amenity) => Chip(
+                                  label: Text(
+                                    amenity,
+                                    style: GoogleFonts.poppins(fontSize: 10, color: Colors.grey[700]),
+                                  ),
+                                  backgroundColor: Colors.grey[100],
+                                  padding: EdgeInsets.zero,
+                                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  visualDensity: VisualDensity.compact,
+                                ))
+                            .toList(),
+                      ),
+                    ),
                   Row(
                     children: [
                       Expanded(
@@ -1083,24 +1537,46 @@ class _PropertyCardState extends State<PropertyCard> {
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                      if (widget.amenities != null && widget.amenities!.isNotEmpty)
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: widget.amenities!
-                              .take(3)
-                              .map((amenity) => Chip(
-                                    label: Text(
-                                      amenity,
-                                      style: GoogleFonts.poppins(fontSize: 10, color: Colors.grey[700]),
-                                    ),
-                                    backgroundColor: Colors.grey[100],
-                                    padding: EdgeInsets.zero,
-                                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                    visualDensity: VisualDensity.compact,
-                                  ))
-                              .toList(),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  const Divider(height: 1),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextButton.icon(
+                          onPressed: _openChat,
+                          icon: const Icon(Icons.message_outlined, size: 16),
+                          label: const Text('Chat', style: TextStyle(fontSize: 12)),
+                          style: TextButton.styleFrom(
+                            foregroundColor: const Color(0xFF0052CC),
+                            padding: EdgeInsets.zero,
+                          ),
                         ),
+                      ),
+                      Expanded(
+                        child: TextButton.icon(
+                          onPressed: _callLandlord,
+                          icon: const Icon(Icons.phone_outlined, size: 16),
+                          label: const Text('Call', style: TextStyle(fontSize: 12)),
+                          style: TextButton.styleFrom(
+                            foregroundColor: const Color(0xFF0052CC),
+                            padding: EdgeInsets.zero,
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: TextButton.icon(
+                          onPressed: _openWhatsApp,
+                          icon: const Icon(Icons.chat_outlined, size: 16),
+                          label: const Text('WA', style: TextStyle(fontSize: 12)),
+                          style: TextButton.styleFrom(
+                            foregroundColor: const Color(0xFF0052CC),
+                            padding: EdgeInsets.zero,
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                 ],
@@ -1109,6 +1585,79 @@ class _PropertyCardState extends State<PropertyCard> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _GlowButton extends StatelessWidget {
+  final VoidCallback onPressed;
+  final String label;
+  final AnimationController controller;
+
+  const _GlowButton({
+    required this.onPressed,
+    required this.label,
+    required this.controller,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, child) {
+        return Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            boxShadow: [
+              BoxShadow(
+                color: const Color(0xFF0052CC).withOpacity(0.4 * controller.value),
+                blurRadius: 15 * controller.value,
+                spreadRadius: 2 * controller.value,
+              ),
+            ],
+          ),
+          child: ElevatedButton(
+            onPressed: onPressed,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF0052CC),
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              elevation: 0,
+            ),
+            child: Text(label, style: GoogleFonts.inter(fontWeight: FontWeight.w600)),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class ShakeWidget extends StatelessWidget {
+  final Widget child;
+  final AnimationController controller;
+
+  const ShakeWidget({
+    super.key,
+    required this.child,
+    required this.controller,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, child) {
+        double offset = 0.0;
+        if (controller.value > 0 && controller.value < 1.0) {
+          offset = 10 * (1.0 - controller.value) * (controller.value * 20 % 2 == 0 ? 1 : -1);
+        }
+        return Transform.translate(
+          offset: Offset(offset, 0),
+          child: child,
+        );
+      },
+      child: child,
     );
   }
 }

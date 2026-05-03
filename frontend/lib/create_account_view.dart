@@ -26,7 +26,7 @@ class CreateAccountView extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'Join Celebrity Housing to manage listings, payments, and bookings securely.',
+                  'Join CHIKA to manage listings, payments, and bookings securely.',
                   style: TextStyle(color: Colors.grey[600]),
                   textAlign: TextAlign.center,
                 ),

@@ -3,6 +3,9 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:intl/intl.dart';
+import 'property_details_page.dart';
 
 class LandlordProfilePage extends StatefulWidget {
   final String landlordId;
@@ -235,14 +238,20 @@ class _LandlordProfilePageState extends State<LandlordProfilePage> {
           final idVerified = userData['idVerified'] == true;
           final phoneVerified = userData['phoneVerified'] == true;
           final deedVerified = userData['deedVerified'] == true;
-          final createdAt = userData['createdAt'] as Timestamp?;
-          final memberSince = createdAt != null ? createdAt.toDate() : DateTime.now();
+          final accountCreated = userData['accountCreated'] as Timestamp? ?? userData['createdAt'] as Timestamp?;
+          final memberSince = accountCreated != null ? accountCreated.toDate() : DateTime.now();
 
           final currentUser = _auth.currentUser;
           final isOwner = currentUser?.uid == widget.landlordId;
+          final phone = userData['phone'] ?? userData['mobile_number'] ?? '';
 
-          return CustomScrollView(
-            slivers: [
+          return LayoutBuilder(
+            builder: (context, constraints) {
+              final isMobile = constraints.maxWidth < 600;
+              final horizontalPadding = isMobile ? 16.0 : 20.0;
+
+              return CustomScrollView(
+                slivers: [
               SliverAppBar(
                 pinned: true,
                 expandedHeight: 320,
@@ -291,7 +300,7 @@ class _LandlordProfilePageState extends State<LandlordProfilePage> {
                     ),
                 ],
                 flexibleSpace: FlexibleSpaceBar(
-                  titlePadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                  titlePadding: EdgeInsets.symmetric(horizontal: horizontalPadding, vertical: 12),
                   title: Row(
                     children: [
                       Expanded(
@@ -344,7 +353,7 @@ class _LandlordProfilePageState extends State<LandlordProfilePage> {
                         ),
                       ),
                       Positioned(
-                        left: 20,
+                        left: horizontalPadding,
                         bottom: 40,
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -438,7 +447,7 @@ class _LandlordProfilePageState extends State<LandlordProfilePage> {
               ),
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                  padding: EdgeInsets.symmetric(horizontal: horizontalPadding, vertical: 16),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -548,11 +557,44 @@ class _LandlordProfilePageState extends State<LandlordProfilePage> {
                         ),
                         child: Column(
                           children: [
-                            _buildCredibilityRow('Member Since', '${memberSince.year}'),
+                            _buildCredibilityRow('Member Since', '${(memberSince as DateTime).year}'),
                             const SizedBox(height: 14),
-                            _buildCredibilityRow('Total Reviews', '${(userData['totalReviews'] as int?) ?? 24}'),
+                            FutureBuilder<AggregateQuerySnapshot>(
+                              future: _firestore.collection('reviews').where('landlordId', isEqualTo: widget.landlordId).count().get(),
+                              builder: (context, reviewSnapshot) {
+                                final count = reviewSnapshot.data?.count ?? 0;
+                                return _buildCredibilityRow('Total Reviews', '$count');
+                              },
+                            ),
                             const SizedBox(height: 14),
                             _buildCredibilityRow('Response Time', responseTime),
+                            if (phone.isNotEmpty) ...[
+                              const SizedBox(height: 14),
+                              _buildCredibilityRow(
+                                'Mobile Number',
+                                phone,
+                                isClickable: true,
+                                onTap: () async {
+                                  final url = 'tel:${phone.replaceAll(RegExp(r'[^\d+]'), '')}';
+                                  if (await canLaunchUrl(Uri.parse(url))) {
+                                    await launchUrl(Uri.parse(url));
+                                  }
+                                },
+                              ),
+                              const SizedBox(height: 14),
+                              _buildCredibilityRow(
+                                'WhatsApp',
+                                'Message Landlord',
+                                isClickable: true,
+                                onTap: () async {
+                                  final cleanPhone = phone.replaceAll(RegExp(r'[^\d+]'), '');
+                                  final url = 'https://wa.me/$cleanPhone?text=I am interested in your property';
+                                  if (await canLaunchUrl(Uri.parse(url))) {
+                                    await launchUrl(Uri.parse(url));
+                                  }
+                                },
+                              ),
+                            ],
                           ],
                         ),
                       ),
@@ -564,6 +606,7 @@ class _LandlordProfilePageState extends State<LandlordProfilePage> {
                             onPressed: _isSaving ? null : _saveProfile,
                             style: ElevatedButton.styleFrom(
                               backgroundColor: _isSaving ? Colors.grey[400] : const Color(0xFF0052CC),
+                              foregroundColor: Colors.white,
                               padding: const EdgeInsets.symmetric(vertical: 16),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(14),
@@ -591,6 +634,7 @@ class _LandlordProfilePageState extends State<LandlordProfilePage> {
                                 },
                                 style: ElevatedButton.styleFrom(
                                   backgroundColor: const Color(0xFF0052CC),
+                                  foregroundColor: Colors.white,
                                   padding: const EdgeInsets.symmetric(vertical: 16),
                                   shape: RoundedRectangleBorder(
                                     borderRadius: BorderRadius.circular(14),
@@ -646,35 +690,70 @@ class _LandlordProfilePageState extends State<LandlordProfilePage> {
                         StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
                           stream: _firestore
                               .collection('properties')
-                              .where('ownerUid', isEqualTo: widget.landlordId)
+                              .where('ownerUid', isEqualTo: widget.landlordId) // Ensure this field exists in your 'properties' docs
                               .orderBy('createdAt', descending: true)
                               .snapshots(),
                           builder: (context, snapshot) {
-                            // DEBUG: Log query and results
-                            print('DEBUG: Portfolio query for landlordId=${widget.landlordId}');
-                            
+                            // Diagnostics
+                            if (snapshot.hasError) {
+                              debugPrint('PROPERTIES_QUERY_ERROR: ${snapshot.error}');
+                              debugPrint('QUERY_PARAMS: collection="properties", where="ownerUid" == "${widget.landlordId}", orderBy="createdAt" DESC');
+                            }
                             if (snapshot.connectionState == ConnectionState.waiting) {
                               return const Center(
                                 child: Padding(
                                   padding: EdgeInsets.all(40),
-                                  child: CircularProgressIndicator(),
+                                  child: CircularProgressIndicator(
+                                    valueColor: AlwaysStoppedAnimation<Color>(Color(0xFF0052CC)),
+                                  ),
                                 ),
                               );
                             }
 
                             if (snapshot.hasError) {
-                              print('DEBUG: Firestore Error: ${snapshot.error}');
+                              final errorStr = snapshot.error.toString();
+                              // Specifically catch missing index errors and print the URL
+                              if (errorStr.contains('https://console.firebase.google.com')) {
+                                print('CRITICAL: Missing Firestore Index! Create it here:');
+                                final urlIndex = errorStr.indexOf('https://console.firebase.google.com');
+                                print(errorStr.substring(urlIndex));
+                              } else {
+                                print('DEBUG: Portfolio Firestore Error: $errorStr');
+                              }
+
                               return Center(
                                 child: Padding(
                                   padding: const EdgeInsets.all(40),
                                   child: Column(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Icon(Icons.error_outline, size: 48, color: Colors.grey[400]),
-                                      const SizedBox(height: 12),
+                                      const Icon(Icons.error_outline, size: 48, color: Color(0xFF0052CC)),
+                                      const SizedBox(height: 16),
                                       Text(
-                                        'Error loading properties',
-                                        style: GoogleFonts.inter(color: Colors.grey[600]),
+                                        'Unable to load portfolio',
+                                        style: GoogleFonts.inter(
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.w600,
+                                          color: Colors.black87,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 8),
+                                      Text(
+                                        'This usually happens if a database index is still being created.',
+                                        style: GoogleFonts.inter(color: Colors.grey[600], fontSize: 13),
+                                        textAlign: TextAlign.center,
+                                      ),
+                                      const SizedBox(height: 24),
+                                      ElevatedButton(
+                                        onPressed: () => setState(() {}),
+                                        style: ElevatedButton.styleFrom(
+                                          backgroundColor: const Color(0xFF0052CC),
+                                          foregroundColor: Colors.white,
+                                          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                          elevation: 0,
+                                        ),
+                                        child: Text('Retry Loading', style: GoogleFonts.inter(fontWeight: FontWeight.w600)),
                                       ),
                                     ],
                                   ),
@@ -712,6 +791,7 @@ class _LandlordProfilePageState extends State<LandlordProfilePage> {
                             }
 
                            return Column(
+                             crossAxisAlignment: CrossAxisAlignment.start,
                              children: [
                                Row(
                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -724,10 +804,10 @@ class _LandlordProfilePageState extends State<LandlordProfilePage> {
                                        fontWeight: FontWeight.w500,
                                      ),
                                    ),
-                                    if (properties.any((p) => ((p.data()?['status'] as String?) == 'rented') ||
-                                        (p.data()?['available'] as bool?) == false))
-                                      Text(
-                                        'including ${properties.where((p) => ((p.data()?['status'] as String?) == 'rented') || (p.data()?['available'] as bool?) == false).length} Rented',
+                                   if (properties.any((p) => ((p.data()?['status'] as String?) == 'rented') ||
+                                       (p.data()?['available'] as bool?) == false))
+                                     Text(
+                                       'including ${properties.where((p) => ((p.data()?['status'] as String?) == 'rented') || (p.data()?['available'] as bool?) == false).length} Rented',
                                        style: GoogleFonts.inter(
                                          fontSize: 12,
                                          color: Colors.green[700],
@@ -736,114 +816,26 @@ class _LandlordProfilePageState extends State<LandlordProfilePage> {
                                      ),
                                  ],
                                ),
-                               const SizedBox(height: 12),
-                                ...properties.map((propDoc) {
-                                  final data = propDoc.data() ?? <String, dynamic>{};
-                                  final name = data['name'] as String? ?? 'Untitled Property';
-                                  final location = data['location'] as String? ?? 'Unknown';
-                                  final price = data['price'] as String? ?? 'Price not available';
-                                  final mediaUrls = (data['mediaUrls'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? [];
-                                  final isRented = (data['status'] as String?) == 'rented' || (data['available'] as bool?) == false;
-                                  final imageUrl = mediaUrls.isNotEmpty ? mediaUrls.first.toString() : '';
-
-                                 return Container(
-                                   margin: const EdgeInsets.only(bottom: 12),
-                                   decoration: BoxDecoration(
-                                     color: Colors.white,
-                                     borderRadius: BorderRadius.circular(14),
-                                     border: Border.all(
-                                       color: isRented ? Colors.grey[300]! : const Color(0xFF0052CC).withAlpha(40),
-                                       width: isRented ? 1 : 2,
-                                     ),
-                                     boxShadow: [
-                                       BoxShadow(
-                                         color: Colors.black.withAlpha(6),
-                                         blurRadius: 10,
-                                         offset: const Offset(0, 4),
-                                       ),
-                                     ],
+                               const SizedBox(height: 16),
+                               if (isMobile)
+                                 Column(
+                                   children: properties.map((propDoc) => _buildPropertyCardItem(propDoc)).toList(),
+                                 )
+                               else
+                                 GridView.builder(
+                                   shrinkWrap: true,
+                                   physics: const NeverScrollableScrollPhysics(),
+                                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                                     crossAxisCount: constraints.maxWidth > 1200 ? 3 : 2,
+                                     childAspectRatio: constraints.maxWidth > 1200 ? 2.8 : 2.2,
+                                     crossAxisSpacing: 20,
+                                     mainAxisSpacing: 20,
                                    ),
-                                   child: ListTile(
-                                     contentPadding: const EdgeInsets.all(12),
-                                     leading: ClipRRect(
-                                       borderRadius: BorderRadius.circular(10),
-                                       child: imageUrl.isNotEmpty
-                                           ? Image.network(
-                                               imageUrl,
-                                               width: 60,
-                                               height: 60,
-                                               fit: BoxFit.cover,
-                                               errorBuilder: (context, error, stackTrace) =>
-                                                   Container(width: 60, height: 60, color: Colors.grey[200], child: const Icon(Icons.home, size: 24, color: Colors.grey)),
-                                             )
-                                           : Container(width: 60, height: 60, color: Colors.grey[200], child: const Icon(Icons.home, size: 24, color: Colors.grey)),
-                                     ),
-                                     title: Text(
-                                       name,
-                                       style: GoogleFonts.inter(
-                                         fontWeight: FontWeight.w600,
-                                         fontSize: 14,
-                                         color: isRented ? Colors.grey[600] : Colors.black,
-                                       ),
-                                     ),
-                                     subtitle: Column(
-                                       crossAxisAlignment: CrossAxisAlignment.start,
-                                       children: [
-                                         const SizedBox(height: 4),
-                                         Row(
-                                           children: [
-                                             Icon(Icons.location_on_outlined, size: 12, color: Colors.grey[500]),
-                                             const SizedBox(width: 4),
-                                             Expanded(
-                                               child: Text(
-                                                 location,
-                                                 style: GoogleFonts.inter(fontSize: 12, color: Colors.grey[500]),
-                                                 maxLines: 1,
-                                                 overflow: TextOverflow.ellipsis,
-                                               ),
-                                             ),
-                                           ],
-                                         ),
-                                         const SizedBox(height: 4),
-                                         Row(
-                                           children: [
-                                             Text(
-                                               '₦$price/yr',
-                                               style: GoogleFonts.inter(
-                                                 fontWeight: FontWeight.w600,
-                                                 fontSize: 13,
-                                                 color: const Color(0xFF0052CC),
-                                               ),
-                                             ),
-                                             const SizedBox(width: 8),
-                                             Container(
-                                               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                               decoration: BoxDecoration(
-                                                 color: isRented ? Colors.grey[200] : Colors.green[50],
-                                                 borderRadius: BorderRadius.circular(8),
-                                                 border: Border.all(
-                                                   color: isRented ? Colors.grey[400]! : Colors.green[200]!,
-                                                   width: 1,
-                                                 ),
-                                               ),
-                                               child: Text(
-                                                 isRented ? 'Rented' : 'Active',
-                                                 style: GoogleFonts.inter(
-                                                   fontSize: 10,
-                                                   fontWeight: FontWeight.w600,
-                                                   color: isRented ? Colors.grey[600] : Colors.green[700],
-                                                 ),
-                                               ),
-                                             ),
-                                           ],
-                                         ),
-                                       ],
-                                     ),
-                                   ),
-                                 );
-                                }),
-                            ]
-                          );
+                                   itemCount: properties.length,
+                                   itemBuilder: (context, index) => _buildPropertyCardItem(properties[index]),
+                                 ),
+                             ],
+                           );
                          },
                        ),
                     ],
@@ -853,10 +845,157 @@ class _LandlordProfilePageState extends State<LandlordProfilePage> {
             ],
           );
         },
+      );
+    },
+  ),
+);
+}
+
+  Widget _buildPropertyCardItem(QueryDocumentSnapshot<Map<String, dynamic>> propDoc) {
+    final data = propDoc.data();
+    final name = data['name'] as String? ?? 'Untitled Property';
+    final location = data['location'] as String? ?? 'Unknown';
+    final priceStr = data['price'] as String? ?? '0';
+    final mediaUrls = (data['mediaUrls'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? [];
+    final isRented = (data['status'] as String?) == 'rented' || (data['available'] as bool?) == false;
+    final imageUrl = mediaUrls.isNotEmpty ? mediaUrls.first.toString() : '';
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: isRented ? Colors.grey[300]! : const Color(0xFF0052CC).withAlpha(40),
+          width: isRented ? 1 : 2,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withAlpha(6),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (context) => PropertyDetailsPage(
+                  propertyId: propDoc.id,
+                  title: name,
+                  price: priceStr,
+                  location: location,
+                  mediaUrls: mediaUrls,
+                ),
+              ),
+            );
+          },
+          borderRadius: BorderRadius.circular(14),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: imageUrl.isNotEmpty
+                      ? Image.network(
+                          imageUrl,
+                          width: 60,
+                          height: 60,
+                          fit: BoxFit.cover,
+                          cacheWidth: 300,
+                          errorBuilder: (context, error, stackTrace) => Container(
+                            width: 60,
+                            height: 60,
+                            color: Colors.grey[200],
+                            child: const Icon(Icons.home, size: 24, color: Colors.grey),
+                          ),
+                        )
+                      : Container(
+                          width: 60,
+                          height: 60,
+                          color: Colors.grey[200],
+                          child: const Icon(Icons.home, size: 24, color: Colors.grey),
+                        ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        name,
+                        style: GoogleFonts.inter(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 14,
+                          color: isRented ? Colors.grey[600] : Colors.black,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          Icon(Icons.location_on_outlined, size: 12, color: Colors.grey[500]),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Text(
+                              location,
+                              style: GoogleFonts.inter(fontSize: 12, color: Colors.grey[500]),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          Text(
+                            '\u20A6${NumberFormat('#,###').format(int.tryParse(priceStr.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0)}/yr',
+                            style: GoogleFonts.inter(
+                              fontWeight: FontWeight.w600,
+                              fontSize: 13,
+                              color: const Color(0xFF0052CC),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: isRented ? Colors.grey[200] : Colors.green[50],
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: isRented ? Colors.grey[400]! : Colors.green[200]!,
+                                width: 1,
+                              ),
+                            ),
+                            child: Text(
+                              isRented ? 'Rented' : 'Active',
+                              style: GoogleFonts.inter(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                                color: isRented ? Colors.grey[600] : Colors.green[700],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
-
   Widget _buildVerificationUpload(String title, bool isVerified) {
     return Container(
       padding: const EdgeInsets.all(16),
@@ -1019,26 +1158,34 @@ class _LandlordProfilePageState extends State<LandlordProfilePage> {
     );
   }
 
-  Widget _buildCredibilityRow(String label, String value) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text(
-          label,
-          style: GoogleFonts.inter(
-            fontSize: 14,
-            color: Colors.grey[600],
-          ),
+  Widget _buildCredibilityRow(String label, String value, {bool isClickable = false, VoidCallback? onTap}) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              label,
+              style: GoogleFonts.inter(
+                fontSize: 14,
+                color: Colors.grey[600],
+              ),
+            ),
+            Text(
+              value,
+              style: GoogleFonts.inter(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: isClickable ? const Color(0xFF0052CC) : Colors.black,
+                decoration: isClickable ? TextDecoration.underline : null,
+              ),
+            ),
+          ],
         ),
-        Text(
-          value,
-          style: GoogleFonts.inter(
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-            color: Colors.black,
-          ),
-        ),
-      ],
+      ),
     );
   }
 }

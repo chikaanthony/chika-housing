@@ -181,6 +181,7 @@ class LandlordActivityPage extends StatelessWidget {
                         child: Image.network(
                           propertyImage,
                           fit: BoxFit.cover,
+                          cacheWidth: 300,
                           errorBuilder: (context, error, stackTrace) => const Icon(
                             Icons.home,
                             color: Colors.grey,

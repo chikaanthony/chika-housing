@@ -4,6 +4,7 @@ import 'services/auth_service.dart';
 import 'signup_view.dart';
 import 'tenant_dashboard.dart';
 import 'landlord_dashboard.dart';
+import 'widgets/chika_loading.dart';
 
 class LoginView extends StatefulWidget {
   const LoginView({super.key});
@@ -38,6 +39,7 @@ class _LoginViewState extends State<LoginView> {
       _errorMessage = null;
       _isLoading = true;
     });
+    ChikaLoadingOverlay.show(context, message: 'Signing into CHIKA...');
 
     final email = _emailController.text;
     final password = _passwordController.text;
@@ -110,9 +112,11 @@ class _LoginViewState extends State<LoginView> {
           ),
         );
       }
+      if (mounted) ChikaLoadingOverlay.hide(context);
       return;
     } catch (e) {
       if (mounted) {
+        ChikaLoadingOverlay.hide(context);
         setState(() {
           _errorMessage = e.toString();
           _isLoading = false;
@@ -135,7 +139,7 @@ class _LoginViewState extends State<LoginView> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const Text(
-                  "Celebrity Housing",
+                  "CHIKA",
                   style: TextStyle(
                     fontSize: 28,
                     fontWeight: FontWeight.bold,

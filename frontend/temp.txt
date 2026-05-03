@@ -1,0 +1,20 @@
+﻿
+                           return Column(
+                             children: [
+                               Row(
+                                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                 children: [
+                                   Text(
+                                     '${properties.length} Properties',
+                                     style: GoogleFonts.inter(
+                                       fontSize: 13,
+                                       color: Colors.grey[600],
+                                       fontWeight: FontWeight.w500,
+                                     ),
+                                   ),
+                                    if (properties.any((p) => ((p.data()?['status'] as String?) == 'rented') ||
+                                        (p.data()?['available'] as bool?) == false))
+                                      Text(
+                                        'including ${properties.where((p) => ((p.data()?['status'] as String?) == 'rented') || (p.data()?['available'] as bool?) == false).length} Rented',
+                                       style: GoogleFonts.inter(
+                                         fontSize: 12,
